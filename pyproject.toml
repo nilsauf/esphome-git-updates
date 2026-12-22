@@ -73,6 +73,7 @@ files = [
     "tests/test_ref_locations.py",
     "tests/test_ref_rewrite_install.py",
     "tests/test_release_notes.py",
+    "tests/test_sensor_options.py",
     "tests/test_tag_install.py",
     "tests/test_unset_refs.py",
     "tests/test_update.py",

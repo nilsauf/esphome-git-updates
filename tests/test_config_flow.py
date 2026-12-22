@@ -718,5 +718,5 @@ async def _options_form_of(
 ) -> tuple[MockConfigEntry, ConfigFlowResult]:
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
+    assert result["step_id"] == "settings"
     return entry, result

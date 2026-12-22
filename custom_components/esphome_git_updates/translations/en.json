@@ -106,6 +106,14 @@
   "options": {
     "step": {
       "init": {
+        "title": "Options",
+        "menu_options": {
+          "settings": "Install, polling and release notes",
+          "sensors": "Installed Git Sensors",
+          "clear_sensors": "Clear sensor selections"
+        }
+      },
+      "settings": {
         "title": "Install, polling and release notes options",
         "data": {
           "clean_build": "Clean Build",
@@ -119,7 +127,27 @@
           "upload_address": "Where to upload the firmware. OTA uploads over the air to the device's own address; give an IP address or hostname to upload there instead.",
           "github_token": "Optional. Used to check GitHub Sources for Releases and to list their commits in the release notes; it raises GitHub's limit of 60 requests an hour. A fine-grained token with no permissions is enough for public repositories."
         }
+      },
+      "sensors": {
+        "title": "Installed Git Sensors",
+        "description": "Choose a different enabled sensor on the Linked Device for each Git Source. Missing or disabled sensors appear as blank fields. Saving clears any choice left blank and restores the Installed Record for that Git Source."
+      },
+      "sensor_preview": {
+        "title": "Check sensor readings",
+        "description": "{readings}",
+        "menu_options": {
+          "save_sensors": "Save selections",
+          "sensors": "Change selections"
+        }
+      },
+      "clear_sensors": {
+        "title": "Clear sensor selections",
+        "description": "No Git Sources or eligible sensors are available to choose from right now. Clear all saved selections and use the Installed Record?"
       }
+    },
+    "error": {
+      "duplicate_sensor": "Choose a different sensor for each Git Source or leave the field blank.",
+      "ineligible_sensor": "Choose an enabled sensor on the Linked Device."
     }
   },
   "issues": {

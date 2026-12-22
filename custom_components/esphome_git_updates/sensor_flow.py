@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Mapping
 from typing import Any
 
 import probatio
@@ -17,11 +18,11 @@ from .linked_device import eligible_sensors
 from .version_tags import is_version_tag
 
 
-def _expected(source: GitSource, value: str) -> tuple[str, bool]:
-    """The expected format and whether the reading fits it, before the first poll."""
-    if source.kind is RefKind.TAG:
+def _expected(source: GitSource, versions: bool | None, value: str) -> tuple[str, bool]:
+    """Prefer what the Source follows, using ref syntax until its remote answers."""
+    if versions or (versions is None and source.kind is RefKind.TAG):
         return "version", is_version_tag(value)
-    if source.kind is RefKind.UNSET and source.written_at:
+    if versions is None and source.kind is RefKind.UNSET and source.written_at:
         # Only a poll can tell whether versions are available.
         return "either", is_commit_hash(value) or is_version_tag(value)
     return "commit", is_commit_hash(value)
@@ -34,12 +35,15 @@ class SensorFlow(ConfigEntryBaseFlow):
     def _finish_sensors(self, selections: dict[str, str] | None = None) -> ConfigFlowResult:
         """Complete the flow."""
 
-    async def async_choose_sensors(
-        self, device_id: str, sources: tuple[GitSource, ...]
-    ) -> ConfigFlowResult:
+    async def async_prepare_sensors(
+        self,
+        device_id: str,
+        sources: Mapping[GitSource, bool | None],
+        selections: Mapping[str, str] | None = None,
+    ) -> None:
         """Name each picker after the repository and ref it describes."""
         self._sensor_device = device_id
-        self._picked: dict[str, er.RegistryEntry] = {}
+        self._versions = sources
         self._translations = await async_get_translations(
             self.hass, self.hass.config.language, "common", {DOMAIN}
         )
@@ -48,7 +52,15 @@ class SensorFlow(ConfigEntryBaseFlow):
             f"{index}. {without_userinfo(source.url)} @ {source.ref or unset}": source
             for index, source in enumerate(sources, 1)
         }
-        return await self.async_step_sensors()
+        registry = er.async_get(self.hass)
+        self._picked = {
+            label: sensor
+            for label, source in self._sources.items()
+            if selections
+            and (saved := selections.get(source.sensor_key))
+            and (sensor := registry.async_get(saved)) is not None
+            and sensor.id == saved
+        }
 
     def _text(self, key: str) -> str:
         return self._translations[f"component.{DOMAIN}.common.{key}"]
@@ -65,7 +77,7 @@ class SensorFlow(ConfigEntryBaseFlow):
             self._picked = {
                 key: sensors[entity_id]
                 for key, entity_id in user_input.items()
-                if entity_id in sensors
+                if entity_id in sensors and sensors[entity_id].id == self._offered.get(entity_id)
             }
             if len(self._picked) != len(user_input):
                 errors["base"] = "ineligible_sensor"
@@ -78,6 +90,8 @@ class SensorFlow(ConfigEntryBaseFlow):
     def _sensor_form(
         self, sensors: dict[str, er.RegistryEntry], errors: dict[str, str]
     ) -> ConfigFlowResult:
+        # A replacement can take over a prefilled name while this form is open.
+        self._offered = {entity_id: sensor.id for entity_id, sensor in sensors.items()}
         picker = EntitySelector(EntitySelectorConfig(include_entities=list(sensors)))
         schema = probatio.Schema(
             {probatio.Optional(key): picker for key in self._sources if sensors}
@@ -102,7 +116,8 @@ class SensorFlow(ConfigEntryBaseFlow):
         for label, sensor in self._picked.items():
             state = self.hass.states.get(sensor.entity_id)
             value = state.state.strip() if state else ""
-            expected, valid = _expected(self._sources[label], value)
+            source = self._sources[label]
+            expected, valid = _expected(source, self._versions[source], value)
             reading = value or self._text("no_reading")
             warning = "" if valid else f" **{self._text('fallback')}**"
             lines.append(
