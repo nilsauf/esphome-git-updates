@@ -374,6 +374,16 @@ class Snapshot:
     check: PreInstallCheck
     # The Installed Record and sensor readings, read when asked.
     record: InstalledVersions = field(compare=False, repr=False)
+    # All trackable Git Sources, even before a remote first answers.
+    sources: tuple[GitSource, ...] = ()
+
+    def sensor_formats(self) -> Mapping[GitSource, bool | None]:
+        """Whether each Git Source follows versions, or None before its remote answers."""
+        versions = {
+            each.source: isinstance(each, _VersionFollowingSource)
+            for each in self.followed.values()
+        }
+        return {source: versions.get(source) for source in self.sources}
 
     def install(self, port: str, clean_build: bool) -> InstallPlan | Refusal:
         """An Install as this poll showed it, or why it is refused.
@@ -615,7 +625,11 @@ class FollowedSources:
             ),
         )
         return Snapshot(
-            MappingProxyType(followed), MappingProxyType(dict(files)), check, self._installed
+            MappingProxyType(followed),
+            MappingProxyType(dict(files)),
+            check,
+            self._installed,
+            discovery.sources,
         )
 
     async def _ask_remote(self, source: GitSource) -> _FollowedSource:
