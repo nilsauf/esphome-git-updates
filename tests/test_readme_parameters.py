@@ -12,7 +12,16 @@ ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
 STRINGS = json.loads((ROOT / "custom_components/esphome_git_updates/strings.json").read_text())
 
-SETUP_STEPS = ("user", "addon", "manual", "configuration", "device")
+SETUP_STEPS = (
+    "user",
+    "addon",
+    "manual",
+    "configuration",
+    "device",
+    "sensors",
+    "retry",
+    "sensor_preview",
+)
 
 
 def _section(heading: str) -> str:
@@ -29,7 +38,7 @@ def test_the_setup_section_names_every_setup_field_and_choice() -> None:
         for key in ("data", "menu_options")
         for label in steps[step].get(key, {}).values()
     ]
-    assert labels
+    labels.extend(steps[key]["title"] for key in ("sensors", "sensor_preview"))
     missing = [label for label in labels if f"**{label}**" not in section]
     assert missing == []
 

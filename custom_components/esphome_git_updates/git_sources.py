@@ -6,6 +6,7 @@ which the integration backs with the Device Builder's `devices/get_config`.
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import re
 from collections import Counter
@@ -15,7 +16,6 @@ from enum import Enum
 from typing import Any, NamedTuple
 
 import yaml
-from yarl import URL
 
 from .version_tags import is_version_tag
 
@@ -115,6 +115,16 @@ class GitSource:
     def key(self) -> str:
         """What identifies the Source: its remote and ref, not its display name."""
         return f"{self.url}@{self.ref or 'HEAD'}"
+
+    @property
+    def sensor_key(self) -> str:
+        """A selection follows the repository across Version Tag writes (ADR-0008).
+
+        Include a Floating Ref so changing branches drops the association.
+        Keep the URL, which may contain credentials, out of the entry's options.
+        """
+        ref = self.ref if self.kind is RefKind.FLOATING else ""
+        return hashlib.sha256(f"{self.url}\0{ref}".encode()).hexdigest()
 
 
 class OtaStatus(Enum):
@@ -277,11 +287,16 @@ _Loader.add_multi_constructor("!", _construct_tagged)
 
 
 def without_userinfo(url: str) -> str:
-    """*url* without any username and password, as shown to a user; a URL without
-    a scheme, such as a Git Source in scp-like form, as it is."""
+    """Omit credentials, query and fragment when showing a repository URL.
+
+    Leave scp-like paths intact. A file URL can have an empty authority.
+    """
     if "://" not in url:
         return url
-    return str(URL(url).with_user(None))
+    address = url.partition("?")[0].partition("#")[0]
+    scheme, _, rest = address.partition("://")
+    authority, separator, path = rest.partition("/")
+    return f"{scheme}://{authority.rpartition('@')[2]}{separator}{path}"
 
 
 class DiscoveryError(Exception):
@@ -299,14 +314,12 @@ async def discover_git_sources(configuration: str, read: Reader) -> Discovery:
         value = _substitute(candidate.source, gathered.substitutions)
         secret = _find_secret(value)
         if secret is not None:
-            untrackable.append(
-                f"{candidate.where} source depends on !secret {secret.name}: {value!r}"
-            )
+            untrackable.append(f"{candidate.where} source depends on !secret {secret.name}")
             continue
         source = _parse_source(value)
         if source is not None and source.ref is None and _in_flow_style(value):
             untrackable.append(
-                f"{candidate.where} source {source.url} is a flow-style mapping, where "
+                f"{candidate.where} source {without_userinfo(source.url)} is a flow-style mapping, where "
                 "no ref can be inserted, so it cannot follow versions; it follows its "
                 "Latest Commit"
             )
@@ -573,7 +586,10 @@ async def _load(path: str, read: Reader, depth: int) -> Any:
         finally:
             loader.dispose()
     except yaml.YAMLError as err:
-        raise DiscoveryError(f"cannot parse {path}: {err}") from err
+        # PyYAML includes raw YAML snippets in its errors, potentially with credentials.
+        mark = getattr(err, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise DiscoveryError(f"cannot parse {path}{where}") from None
     return await _resolve_includes(document, posixpath.dirname(path), read, depth)
 
 
@@ -695,10 +711,16 @@ def _in_flow_style(source: Any) -> bool:
     return isinstance(source, dict) and "url" in source and _url_key(source).in_flow_style
 
 
+def is_commit_hash(value: str) -> bool:
+    """Whether a sensor reports a whole or abbreviated commit hash (ADR-0008)."""
+    return _COMMIT_SHA.fullmatch(value.lower()) is not None
+
+
 def _is_pinned_to_a_commit(source: GitSource) -> bool:
     return source.ref is not None and _COMMIT_SHA.fullmatch(source.ref) is not None
 
 
 def _repo_name(url: str) -> str:
+    url = without_userinfo(url)
     name = url.rstrip("/").rsplit("/", 1)[-1]
     return name.removesuffix(".git") or url

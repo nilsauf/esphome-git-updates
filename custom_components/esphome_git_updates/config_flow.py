@@ -44,6 +44,8 @@ from .device_builder import (
     Configuration,
     UnsupportedServerVersion,
 )
+from .git_sources import DiscoveryError, discover_git_sources
+from .linked_device import eligible_sensors
 from .location import (
     CONF_ADDON_SLUG,
     DEFAULT_ADDON_SLUG,
@@ -54,12 +56,14 @@ from .options import (
     CONF_CLEAN_BUILD,
     CONF_GIT_POLL_INTERVAL,
     CONF_GITHUB_TOKEN,
+    CONF_INSTALLED_GIT_SENSORS,
     CONF_UPLOAD_ADDRESS,
     DEFAULT_CLEAN_BUILD,
     DEFAULT_GIT_POLL_INTERVAL,
     DEFAULT_UPLOAD_ADDRESS,
     Options,
 )
+from .sensor_flow import SensorFlow
 
 ADDON_SCHEMA = probatio.Schema(
     {probatio.Required(CONF_ADDON_SLUG, default=DEFAULT_ADDON_SLUG): str}
@@ -102,7 +106,7 @@ OPTIONS_SCHEMA = probatio.Schema(
 )
 
 
-class EsphomeGitUpdatesConfigFlow(ConfigFlow, domain=DOMAIN):
+class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
     """One config entry per Tracked Config."""
 
     VERSION = 1
@@ -118,6 +122,7 @@ class EsphomeGitUpdatesConfigFlow(ConfigFlow, domain=DOMAIN):
         self._location: dict[str, str] = {}
         self._configurations: dict[str, Configuration] = {}
         self._chosen: Configuration | None = None
+        self._device_id: str | None = None
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Offer the ESPHome add-on on a Supervisor install, else ask for a URL."""
@@ -222,12 +227,11 @@ class EsphomeGitUpdatesConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             device_id = user_input.get(CONF_DEVICE_ID)
-            if device_id is None or self._is_linkable(device_id):
-                linked = {} if device_id is None else {CONF_DEVICE_ID: device_id}
-                return self.async_create_entry(
-                    title=chosen.friendly_name or chosen.name,
-                    data={**self._location, CONF_CONFIGURATION: chosen.configuration, **linked},
-                )
+            if device_id is None:
+                return self._finish_sensors()
+            if self._is_linkable(device_id):
+                self._device_id = device_id
+                return await self.async_step_retry()
             errors[CONF_DEVICE_ID] = "not_linkable_device"
         schema = probatio.Schema(
             {
@@ -248,6 +252,38 @@ class EsphomeGitUpdatesConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
             description_placeholders={"name": chosen.name},
+        )
+
+    async def async_step_retry(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Discover Git Sources for the pickers, on the first attempt or a retry."""
+        assert self._device_id is not None and self._chosen is not None
+        if not eligible_sensors(self.hass, self._device_id):
+            return self._finish_sensors()
+        try:
+            async with connect_to_device_builder(self.hass, self._location) as client:
+                discovery = await discover_git_sources(
+                    self._chosen.configuration, client.get_config
+                )
+        except (*CONNECTION_ERRORS, DeviceBuilderNotFound, DiscoveryError):
+            return self.async_show_menu(step_id="retry", menu_options=["retry", "without_sensors"])
+        if not discovery.sources:
+            return self._finish_sensors()
+        return await self.async_choose_sensors(self._device_id, discovery.sources)
+
+    async def async_step_without_sensors(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Keep the Linked Device after an unsuccessful read."""
+        return self._finish_sensors()
+
+    def _finish_sensors(self, selections: dict[str, str] | None = None) -> ConfigFlowResult:
+        chosen = self._chosen
+        assert chosen is not None
+        linked = {} if self._device_id is None else {CONF_DEVICE_ID: self._device_id}
+        return self.async_create_entry(
+            title=chosen.friendly_name or chosen.name,
+            data={**self._location, CONF_CONFIGURATION: chosen.configuration, **linked},
+            options={CONF_INSTALLED_GIT_SENSORS: selections} if selections else {},
         )
 
     def _linkable_devices(self) -> list[dr.DeviceEntry]:

@@ -534,10 +534,11 @@ async def test_a_failing_github_is_warned_about_once_and_its_return_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     tracked = InMemoryTrackedConfig()
-    tracked.remote.tag(URL, "v1.0.0", "c1")
-    await tracked.poll(on_ref("v1.0.0"))
+    private = URL.replace("github.com", "deploy:password@github.com")
+    tracked.remote.tag(private, "v1.0.0", "c1")
+    await tracked.poll(config(source("v1.0.0", url=private)))
 
-    tracked.github.failing.add(URL)
+    tracked.github.failing.add(private)
     await tracked.poll()
     await tracked.poll()
     tracked.github.failing.clear()
