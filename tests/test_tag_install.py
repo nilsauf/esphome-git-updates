@@ -7,6 +7,7 @@ repository on disk.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,8 @@ from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.esphome_git_updates.git_sources import GitSource
+from custom_components.esphome_git_updates.options import CONF_INSTALLED_GIT_SENSORS
 from fake_device_builder import (
     FakeDeviceBuilder,
     install_transcript,
@@ -143,6 +146,56 @@ async def test_install_moves_the_tag_ref_to_the_version_shown_and_records_it(
     assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay v1.5.0)"
 
 
+@pytest.mark.timeout(10)
+async def test_firmware_follows_the_sensor_through_upload_and_reboot_without_retrying(
+    hass: HomeAssistant, builder: FakeDeviceBuilder, marsrelay: GitRepo
+) -> None:
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "v1.4.0")
+    await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, "v1.4.0")
+    )
+    builder.transcript = queue_install("compile", "upload")
+    uploaded = asyncio.Event()
+    builder.waits = {"upload": uploaded}
+    builder.jobs = {"compile": job_events(), "upload": job_events(status=None)}
+    action = asyncio.create_task(press_install(hass))
+    await asyncio.wait_for(builder.waiting.wait(), 2)
+    try:
+        hass.states.async_set(sensor.entity_id, "v1.3.0")
+        # Let HA deliver the state change while the Install action is still pending.
+        await asyncio.sleep(0)
+        state = _state(hass)
+        assert state.attributes["in_progress"] is True
+        assert state.attributes["installed_version"] == "2026.10.1 (marsrelay v1.3.0)"
+    finally:
+        builder.jobs["upload"] = job_events("INFO OTA successful")
+        uploaded.set()
+        await action
+
+    state = _state(hass)
+    assert state.attributes["in_progress"] is False
+    assert state.state == STATE_ON
+    assert state.attributes["release_summary"] == "marsrelay v1.3.0 → v1.5.0"
+
+    hass.states.async_set(sensor.entity_id, STATE_UNAVAILABLE)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay v1.5.0)"
+
+    hass.states.async_set(sensor.entity_id, "v1.3.0")
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_ON
+    hass.states.async_set(sensor.entity_id, "1.5")
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay 1.5)"
+    assert builder.mismatches == []
+    assert builder.followed == ["compile", "upload"]
+    assert builder.writes == [CONFIGURATION]
+    assert builder.files[CONFIGURATION] == _moved(marsrelay.url, "v1.4.0", "v1.5.0")
+
+
 async def test_a_yaml_edited_since_the_pre_install_read_fails_the_install_before_compiling(
     hass: HomeAssistant,
     builder: FakeDeviceBuilder,
@@ -199,6 +252,53 @@ async def test_a_failed_compile_keeps_the_rewritten_yaml_and_a_retry_does_not_re
     assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay v1.5.0)"
 
 
+@pytest.mark.parametrize("stage", ["compile", "upload"])
+async def test_sensor_loss_after_failure_reveals_the_previous_build_until_a_retry_succeeds(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+    stage: str,
+) -> None:
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "v1.3.0")
+    add_sensor(hass, device, "21", name="temperature")  # The device stays online for the retry.
+    await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, "v1.4.0")
+    )
+    await install(hass, builder, "install_clean_success")
+    marsrelay.push()
+    marsrelay.tag("v1.6.0")
+    await tick(hass, freezer, 30.1)
+    builder.transcript = queue_install("c1", "u1")
+    builder.jobs = {
+        "c1": job_events(status="failed" if stage == "compile" else "completed"),
+        "u1": job_events(status="failed"),
+    }
+
+    with pytest.raises(HomeAssistantError, match=f'failed in stage "{stage}"'):
+        await press_install(hass)
+
+    assert builder.followed == (["c1"] if stage == "compile" else ["c1", "u1"])
+    assert builder.files[CONFIGURATION] == _moved(marsrelay.url, "v1.4.0", "v1.6.0")
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay v1.3.0)"
+    hass.states.async_set(sensor.entity_id, STATE_UNAVAILABLE)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_ON
+    assert _state(hass).attributes["release_summary"] == "marsrelay v1.5.0 → v1.6.0"
+
+    builder.transcript = queue_install("c2", "u2")
+    builder.jobs = {"c2": job_events(), "u2": job_events()}
+    await press_install(hass)
+
+    assert builder.mismatches == []
+    assert builder.followed[-2:] == ["c2", "u2"]
+    assert builder.writes == [CONFIGURATION, CONFIGURATION]
+    assert builder.files[CONFIGURATION] == _moved(marsrelay.url, "v1.4.0", "v1.6.0")
+    assert _state(hass).state == STATE_OFF
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay v1.6.0)"
+
+
 async def test_a_version_tagged_while_the_install_runs_is_not_what_gets_written(
     hass: HomeAssistant,
     builder: FakeDeviceBuilder,
@@ -249,6 +349,61 @@ async def test_one_install_moves_a_tag_ref_and_records_a_branch_source_too(
     )
     await tick(hass, freezer, 30.1)
     assert _state(hass).state == STATE_OFF
+
+
+@pytest.mark.timeout(10)
+async def test_resumed_install_preserves_the_built_commit_and_tag_when_both_sensors_drop_out(
+    hass: HomeAssistant, builder: FakeDeviceBuilder, marsrelay: GitRepo, tmp_path: Path
+) -> None:
+    sensors = GitRepo(tmp_path / "sensors")
+    branch = f"  - source:\n      type: git\n      url: {sensors.url}\n    refresh: always\n"
+    builder.files[CONFIGURATION] += branch
+    device = linked_device(hass)
+    tag = add_sensor(hass, device, "v1.3.0", name="git_tag")
+    commit = add_sensor(hass, device, "deadbee")
+    selections = {
+        GitSource("", marsrelay.url, "v1.4.0").sensor_key: tag.id,
+        GitSource("", sensors.url, None).sensor_key: commit.id,
+    }
+    entry = await set_up(
+        hass, builder, device_id=device.id, options={CONF_INSTALLED_GIT_SENSORS: selections}
+    )
+    built = sensors.push()[:7]
+    builder.transcript = queue_install("c1", "u1")
+    builder.jobs = {"c1": job_events("INFO Compiling", status=None)}
+    await hass.services.async_call("update", "install", {"entity_id": ENTITY_ID})
+    await builder.running.wait()
+
+    # Both remotes move on while HA is stopped and the Device Builder finishes the jobs.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    latest = sensors.push()[:7]
+    marsrelay.push()
+    marsrelay.tag("v1.6.0")
+    builder.transcript = [server_info()]
+    builder.jobs = {"c1": job_events("INFO Compiling"), "u1": job_events("INFO OTA successful")}
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    state = _state(hass)
+    assert state.attributes["in_progress"] is False
+    assert state.attributes["installed_version"] == "2026.10.1 (marsrelay v1.3.0, sensors deadbee)"
+
+    hass.states.async_set(commit.entity_id, STATE_UNAVAILABLE)
+    hass.states.async_set(tag.entity_id, STATE_UNAVAILABLE)
+    await hass.async_block_till_done()
+    expected = f"2026.10.1 (marsrelay v1.5.0, sensors {built})"
+    assert _state(hass).attributes["installed_version"] == expected
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    state = _state(hass)
+    assert state.state == STATE_ON
+    assert state.attributes["installed_version"] == expected
+    assert state.attributes["latest_version"] == f"2026.10.1 (marsrelay v1.6.0, sensors {latest})"
+    assert builder.mismatches == []
+    assert builder.followed == ["c1", "c1", "u1"]
+    assert builder.writes == [CONFIGURATION]
+    assert builder.files[CONFIGURATION] == _moved(marsrelay.url, "v1.4.0", "v1.5.0") + branch
 
 
 async def test_an_install_re_attached_after_a_restart_records_the_version_it_wrote(
