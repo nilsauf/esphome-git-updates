@@ -10,6 +10,7 @@ keeping GitHub's last answer against `FollowedSources` in `test_following.py`.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,7 +21,16 @@ from pytest_homeassistant.typing import WebSocketGenerator
 from fake_device_builder import FakeDeviceBuilder, serve, server_info
 from fake_github import GITHUB_URL, FakeGitHub
 from git_repo import GitRepo
-from tracked_config import CONFIGURATION, ENTITY_ID, OTA, set_up, tick
+from tracked_config import (
+    CONFIGURATION,
+    ENTITY_ID,
+    OTA,
+    add_sensor,
+    linked_device,
+    sensor_options,
+    set_up,
+    tick,
+)
 
 REPO = "nilsauf/marsrelay"
 
@@ -114,6 +124,63 @@ async def test_release_notes_show_each_newer_release_newest_first(
         "#### [Five](https://github.com/nilsauf/marsrelay/releases/tag/v1.5.0)\n"
         "- Add relay"
     )
+
+
+async def test_firmware_shows_releases_since_the_current_sensor_reading_between_polls(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    fake_github: FakeGitHub,
+    marsrelay: GitRepo,
+    tmp_path: Path,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    for tag in ("v1.2", "v1.3", "v1.4"):
+        marsrelay.push()
+        marsrelay.tag(tag)
+        fake_github.release(REPO, tag, body=f"Notes for {tag}")
+    other = GitRepo(tmp_path / "sensors")
+    seed = other.latest_commit()[:7]
+    builder.files[CONFIGURATION] = _config("v1.4") + (
+        f"  - source:\n      type: git\n      url: {other.url}\n    refresh: always\n"
+    )
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "v1.2")
+    await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, GITHUB_URL, "v1.4")
+    )
+    assert _summary(hass) == "marsrelay v1.2 → v1.4 (2 commits)"
+    other.push()
+
+    hass.states.async_set(sensor.entity_id, "1.4.0")
+    await hass.async_block_till_done()
+    assert hass.states.is_state(ENTITY_ID, "off")
+    assert _summary(hass) is None
+
+    hass.states.async_set(sensor.entity_id, "v1.2")
+    await hass.async_block_till_done()
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None and state.state == "on"
+    assert state.attributes["installed_version"] == f"2026.10.1 (marsrelay v1.2, sensors {seed})"
+    assert state.attributes["latest_version"] == f"2026.10.1 (marsrelay v1.4, sensors {seed})"
+    assert _summary(hass) == "marsrelay v1.2 → v1.4"
+    notes = await _release_notes(hass, hass_ws_client)
+    assert notes is not None and notes.startswith("### marsrelay\nv1.2 → v1.4 (2 commits)")
+    assert "Notes for v1.3" in notes and "Notes for v1.4" in notes
+    assert "Notes for v1.2" not in notes and "sensors" not in notes
+    assert _summary(hass) == "marsrelay v1.2 → v1.4 (2 commits)"
+
+    hass.states.async_set(sensor.entity_id, "v1.1")
+    await hass.async_block_till_done()
+    notes = await _release_notes(hass, hass_ws_client)
+    assert notes is not None and notes.startswith("### marsrelay\nv1.1 → v1.4\n")
+    assert "Notes for v1.2" in notes and "commit" not in notes
+    assert _summary(hass) == "marsrelay v1.1 → v1.4"
+
+    hass.states.async_set(sensor.entity_id, "unavailable")
+    await hass.async_block_till_done()
+    assert hass.states.is_state(ENTITY_ID, "off")
+    assert _summary(hass) is None
+    assert await _release_notes(hass, hass_ws_client) is None
 
 
 async def test_a_github_token_set_without_reloading_the_entry_is_sent_with_the_next_request(
