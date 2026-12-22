@@ -16,6 +16,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
 from pytest_homeassistant.typing import ClientSessionGenerator
@@ -168,6 +169,118 @@ async def test_a_sensor_outage_restores_the_seed_and_warns_once_until_recovery(
     hass.states.async_set(sensor.entity_id, STATE_UNKNOWN)
     await hass.async_block_till_done()
     assert len(warnings()) == 2
+
+
+async def test_firmware_follows_a_renamed_sensor_before_and_after_reload(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "deadbee")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url)
+    )
+    latest = marsrelay.latest_commit()
+    renamed = entity_registry.async_update_entity(
+        sensor.entity_id, new_entity_id="sensor.installed_commit"
+    )
+    hass.states.async_set(renamed.entity_id, latest)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+
+    hass.states.async_set(renamed.entity_id, "abc1234")
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+    hass.states.async_set(sensor.entity_id, latest)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+    hass.states.async_set(renamed.entity_id, latest)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+
+
+async def test_only_the_original_sensor_can_restore_a_removed_selection(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "deadbee")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url)
+    )
+    assert _state(hass).state == STATE_ON
+
+    entity_registry.async_remove(sensor.entity_id)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+    assert hass.states.is_state(sensor.entity_id, "deadbee")
+
+    hass.states.async_remove(sensor.entity_id)
+    replacement = add_sensor(hass, device, "abc1234", "replacement")
+    assert replacement.entity_id == sensor.entity_id and replacement.id != sensor.id
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    entity_registry.async_update_entity(replacement.entity_id, name="Git commit")
+    hass.states.async_set(replacement.entity_id, "c0ffee0")
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+
+    # Home Assistant restores the original registry entry under a free entity ID.
+    restored = add_sensor(hass, device, "abcdef0")
+    assert restored.id == sensor.id and restored.entity_id != sensor.entity_id
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abcdef0)"
+
+
+async def test_a_moved_or_disabled_sensor_falls_back_until_eligible_again(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    entity_registry: er.EntityRegistry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    device = linked_device(hass, domain="mqtt")
+    other = linked_device(hass, domain="mqtt")
+    sensor = add_sensor(hass, device, "deadbee")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url)
+    )
+    warning = "Installed Git Sensor for marsrelay"
+    seed = f"2026.10.1 (marsrelay {marsrelay.latest_commit()[:7]})"
+
+    entity_registry.async_update_entity(sensor.entity_id, device_id=other.id)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == seed
+    assert caplog.text.count(warning) == 1
+    hass.states.async_set(sensor.entity_id, "abc1234")
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == seed
+    assert caplog.text.count(warning) == 1
+
+    entity_registry.async_update_entity(sensor.entity_id, device_id=device.id)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+    entity_registry.async_update_entity(sensor.entity_id, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == seed
+    assert caplog.text.count(warning) == 2
+    entity_registry.async_update_entity(sensor.entity_id, disabled_by=None)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    entity_registry.async_update_entity(sensor.entity_id, device_id=other.id)
+    await hass.async_block_till_done()
+    assert caplog.text.count(warning) == 2
 
 
 async def test_a_push_is_offered_as_an_update_at_the_next_30_minute_poll(
