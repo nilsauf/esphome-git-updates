@@ -13,19 +13,8 @@ from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
 from homeassistant.helpers.translation import async_get_translations
 
 from .const import DOMAIN
-from .git_sources import GitSource, RefKind, is_commit_hash, without_userinfo
+from .git_sources import GitSource, SensorFormat, without_userinfo
 from .linked_device import eligible_sensors
-from .version_tags import is_version_tag
-
-
-def _expected(source: GitSource, versions: bool | None, value: str) -> tuple[str, bool]:
-    """Prefer what the Source follows, using ref syntax until its remote answers."""
-    if versions or (versions is None and source.kind is RefKind.TAG):
-        return "version", is_version_tag(value)
-    if versions is None and source.kind is RefKind.UNSET and source.written_at:
-        # Only a poll can tell whether versions are available.
-        return "either", is_commit_hash(value) or is_version_tag(value)
-    return "commit", is_commit_hash(value)
 
 
 class SensorFlow(ConfigEntryBaseFlow):
@@ -38,12 +27,12 @@ class SensorFlow(ConfigEntryBaseFlow):
     async def async_prepare_sensors(
         self,
         device_id: str,
-        sources: Mapping[GitSource, bool | None],
+        sources: Mapping[GitSource, SensorFormat],
         selections: Mapping[str, str] | None = None,
     ) -> None:
         """Name each picker after the repository and ref it describes."""
         self._sensor_device = device_id
-        self._versions = sources
+        self._formats = sources
         self._translations = await async_get_translations(
             self.hass, self.hass.config.language, "common", {DOMAIN}
         )
@@ -55,8 +44,8 @@ class SensorFlow(ConfigEntryBaseFlow):
         # A previously confirmed Tag Ref still has its repository-wide choice
         # after a restart while the remote is unavailable.
         self._keys: dict[GitSource, str] = {}
-        for source, versions in sources.items():
-            keys = source.sensor_keys(versions)
+        for source, expected in sources.items():
+            keys = source.sensor_keys(expected)
             self._keys[source] = next(
                 (key for key in keys if selections and key in selections), keys[0]
             )
@@ -125,11 +114,11 @@ class SensorFlow(ConfigEntryBaseFlow):
             state = self.hass.states.get(sensor.entity_id)
             value = state.state.strip() if state else ""
             source = self._sources[label]
-            expected, valid = _expected(source, self._versions[source], value)
+            expected = self._formats[source]
             reading = value or self._text("no_reading")
-            warning = "" if valid else f" **{self._text('fallback')}**"
+            warning = "" if expected.accepts(value) else f" **{self._text('fallback')}**"
             lines.append(
-                f"- `{label}` · `{sensor.entity_id}` · `{reading}` · {self._text(expected)}{warning}"
+                f"- `{label}` · `{sensor.entity_id}` · `{reading}` · {self._text(expected.value)}{warning}"
             )
         return self.async_show_menu(
             step_id="sensor_preview",

@@ -404,14 +404,19 @@ async def test_moving_the_device_builder_keeps_the_chosen_sensor(
 
 
 @pytest.mark.parametrize(
-    ("version_branch", "reading", "expected"),
-    [(False, "deadbee", "Version Tag"), (True, "v1.2", "Commit hash")],
+    ("version_branch", "offline", "reading", "expected"),
+    [
+        (False, False, "deadbee", "Version Tag"),
+        (True, False, "v1.2", "Commit hash"),
+        (True, True, "v1.2", "Commit hash"),
+    ],
 )
 async def test_preview_uses_what_the_remote_says_an_unset_ref_or_version_named_branch_follows(
     hass: HomeAssistant,
     builder: FakeDeviceBuilder,
     marsrelay: GitRepo,
     version_branch: bool,
+    offline: bool,
     reading: str,
     expected: str,
 ) -> None:
@@ -424,6 +429,9 @@ async def test_preview_uses_what_the_remote_says_an_unset_ref_or_version_named_b
     device = linked_device(hass)
     sensor = add_sensor(hass, device, reading)
     entry = await set_up(hass, builder, device_id=device.id)
+    if offline:
+        marsrelay.path.rename(marsrelay.path.with_name("offline"))
+        assert await hass.config_entries.async_reload(entry.entry_id)
     form = await _pickers(hass, entry)
     schema = form["data_schema"]
     assert schema is not None

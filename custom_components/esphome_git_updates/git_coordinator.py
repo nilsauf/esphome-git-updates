@@ -18,7 +18,7 @@ from .coordinator import EsphomeGitUpdatesConfigEntry
 from .device_builder import CommandFailed, DeviceBuilderClient
 from .following import FollowedSources, Refusal, Snapshot
 from .git_remote import LsRemote
-from .git_sources import Discovery, DiscoveryError, Reader, discover_git_sources
+from .git_sources import Discovery, DiscoveryError, Reader, SensorFormat, discover_git_sources
 from .github import GitHub
 from .install import InstallPlan
 from .installed_record import InstalledRecord
@@ -71,11 +71,11 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
             name=f"{DOMAIN} {entry.title} git sources",
             update_interval=options.git_poll_interval,
         )
-        self.sensors = InstalledGitSensors(
+        self._sensors = InstalledGitSensors(
             hass, entry.data.get(CONF_DEVICE_ID), self.async_update_listeners
         )
-        self.sensors.async_select(options.installed_git_sensors)
-        entry.async_on_unload(self.sensors.async_close)
+        self.async_select_sensors(options.installed_git_sensors)
+        entry.async_on_unload(self._sensors.async_close)
         self._session = session
         self._untrackable: tuple[str, ...] = ()
         self._pre_install_issues = PreInstallIssues(hass, entry)
@@ -90,8 +90,17 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
             ),
             record,
             lambda: entry.title,
-            self.sensors.read,
+            self._read_sensor,
         )
+
+    @callback
+    def async_select_sensors(self, selections: Mapping[str, str]) -> None:
+        """Apply the choices and index confirmed Tag Refs by repository."""
+        self._tag_keys = {key.partition("@")[0]: key for key in selections if "@" in key}
+        self._sensors.async_select(selections)
+
+    def _read_sensor(self, key: str) -> str | None:
+        return self._sensors.read(self._tag_keys.get(key, key))
 
     async def _async_update_data(self) -> Snapshot:
         return await self._async_poll_now()
@@ -201,17 +210,19 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
         if not saved:
             return
         selections = dict(saved)
-        for source, versions in snapshot.sensor_formats().items():
-            if versions:
-                key, *previous = source.sensor_keys(versions)
-                for old in previous:
+        for source, expected in snapshot.sensor_formats().items():
+            if expected is SensorFormat.VERSION:
+                key, *previous = source.sensor_keys(expected)
+                for candidate in previous:
+                    old = self._tag_keys.get(candidate, candidate)
                     if old in selections:
                         selections[key] = selections.pop(old)
+                        break
         if selections != saved:
             self.hass.config_entries.async_update_entry(
                 entry, options={**entry.options, CONF_INSTALLED_GIT_SENSORS: selections}
             )
-            self.sensors.async_select(selections)
+            self.async_select_sensors(selections)
 
     def _log_untrackable(self, untrackable: tuple[str, ...]) -> None:
         if untrackable != self._untrackable:

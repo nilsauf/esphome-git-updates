@@ -39,6 +39,7 @@ from .git_sources import (
     OtaStatus,
     RefKind,
     RefLocation,
+    SensorFormat,
     is_commit_hash,
     rewritten,
     without_userinfo,
@@ -106,33 +107,40 @@ class InstalledVersions:
         read_sensor: Callable[[str], str | None],
         outages: _Outages,
     ) -> None:
-        self.record = record
+        self._record = record
         self._read_sensor = read_sensor
         self._outages = outages
 
     def installed_commit(self, source: GitSource, latest: str) -> str | None:
-        reading = self.reading(source, versions=False)
+        reading = self.reading(source, SensorFormat.COMMIT)
         if reading is None:
-            return self.record.installed_commit(source.key)
+            return self._record.installed_commit(source.key)
         commit = reading.lower()
         return latest if latest.lower().startswith(commit) else commit
 
     def installed_tag(self, source: GitSource) -> _InstalledTag:
-        reported = self.reading(source, versions=True)
-        tag = reported or self.record.installed_tag(source.url) or source.ref or ""
+        reported = self.reading(source, SensorFormat.VERSION)
+        tag = reported or self._record.installed_tag(source.url) or source.ref or ""
         return _InstalledTag(tag, reported is not None)
 
-    def reading(self, source: GitSource, *, versions: bool) -> str | None:
+    def unresolved_format(self, source: GitSource) -> SensorFormat:
+        """A recorded commit identifies a version-shaped branch after restart."""
+        if source.kind is RefKind.TAG and self._record.installed_commit(source.key) is not None:
+            return SensorFormat.COMMIT
+        return source.initial_sensor_format
+
+    def reading(self, source: GitSource, expected: SensorFormat) -> str | None:
         """A usable Installed Git Sensor reading for what this Source follows."""
         state = None
-        for key in source.sensor_keys(versions):
+        for key in source.sensor_keys(expected):
             if (state := self._read_sensor(key)) is not None:
                 break
         # A continuous outage can span the first tag written for an Unset Ref.
-        warning = source.url if versions or source.ref is None else source.key
-        valid = is_version_tag if versions else is_commit_hash
+        warning = (
+            source.url if expected is not SensorFormat.COMMIT or source.ref is None else source.key
+        )
         value = state.strip() if state is not None else None
-        if value is not None and not valid(value):
+        if value is not None and not expected.accepts(value):
             self._outages.failed(
                 warning,
                 "Installed Git Sensor for %s has no usable reading, using the Installed Record",
@@ -357,13 +365,16 @@ class Snapshot:
     # All trackable Git Sources, even before a remote first answers.
     sources: tuple[GitSource, ...] = ()
 
-    def sensor_formats(self) -> Mapping[GitSource, bool | None]:
-        """Whether each Git Source follows versions, or None before its remote answers."""
-        versions = {
-            each.source: isinstance(each, _VersionFollowingSource)
-            for each in self.followed.values()
-        }
-        return {source: versions.get(source) for source in self.sources}
+    def sensor_formats(self) -> Mapping[GitSource, SensorFormat]:
+        """Each Git Source's expected reading, including unresolved refs."""
+        formats = {source: self.record.unresolved_format(source) for source in self.sources}
+        for each in self.followed.values():
+            formats[each.source] = (
+                SensorFormat.VERSION
+                if isinstance(each, _VersionFollowingSource)
+                else SensorFormat.COMMIT
+            )
+        return formats
 
     def install(self, port: str, clean_build: bool) -> InstallPlan | Refusal:
         """An Install as this poll showed it, or why it is refused.
@@ -375,29 +386,32 @@ class Snapshot:
             return refusal
         tags: dict[str, str] = {}
         moves: dict[str, list[RefMove]] = {}
-        for source in self.sources:
-            # Even a version-shaped branch follows its Latest Commit.
-            if source.kind is RefKind.FLOATING or source.key in self.followed:
+        for source, expected in self.sensor_formats().items():
+            if expected is SensorFormat.COMMIT:
                 continue
             followed = self.followed.get(source.url)
             if isinstance(followed, _VersionFollowingSource):
                 installed = self.record.installed_tag(source)
+                reported = installed.value if installed.reported else None
                 planned, locations = followed.plan_tag(installed)
                 if planned is None:
                     continue
-                tags[source.url] = planned
                 for location in locations:
                     moves.setdefault(location.file, []).append((location, planned))
             elif source.ref is not None:
-                # The YAML is still a known target if the remote never answered.
-                installed = self.record.installed_tag(source)
+                # A numeric commit prefix can look like a version. Only an
+                # unambiguous reading can establish a downgrade during an outage.
+                reported = self.record.reading(source, expected)
+                if reported and is_commit_hash(reported):
+                    continue
                 planned = source.ref
             else:
                 continue
-            if installed.reported and Version.key(planned) < Version.key(installed.value):
+            tags[source.url] = planned
+            if reported and Version.key(planned) < Version.key(reported):
                 return Refusal(
                     "install_refused_downgrade",
-                    {"source": source.name, "reported": installed.value, "planned": planned},
+                    {"source": source.name, "reported": reported, "planned": planned},
                 )
         rewrites = tuple(
             YamlRewrite(file, rewritten(self.files[file], edits), self.files[file])
@@ -613,11 +627,12 @@ class FollowedSources:
         followed: dict[str, _FollowedSource] = {}
         for source, result in zip(discovery.sources, results, strict=True):
             if isinstance(result, GitRemoteError):
-                # Only a ref capable of following versions can reuse the
-                # repository's last known tags while its remote is unavailable.
+                # A changed ref could name a branch, even if it looks like a version.
                 kept = previous.get(source.key)
-                if kept is None and source.kind is not RefKind.FLOATING and source.written_at:
-                    kept = previous.get(source.url)
+                if kept is None and source.written_at:
+                    versions = previous.get(source.url)
+                    if versions is not None and versions.source.ref == source.ref:
+                        kept = versions
                 self._remote_outages.failed(source.key, _remote_failure(kept), source.name, result)
                 if kept is not None:
                     followed[kept.key] = replace(kept, source=source)
@@ -628,7 +643,7 @@ class FollowedSources:
             followed[result.key] = result
         self._remote_outages.keep_only(source.key for source in discovery.sources)
         self._sensor_outages.keep_only(
-            each.source.url if each.source.ref is None else each.key for each in followed.values()
+            key for source in discovery.sources for key in (source.url, source.key)
         )
         followed = await self._with_releases(followed)
         await self._seed(discovery, followed)

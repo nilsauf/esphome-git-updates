@@ -443,6 +443,33 @@ async def test_a_numeric_commit_on_a_version_shaped_branch_cannot_refuse_an_inst
     assert plan(snapshot) == InstallPlan({f"{URL}@v1.3": latest}, "OTA", False)
 
 
+@pytest.mark.parametrize("reading", ["1234567", "deadbee"])
+async def test_a_possible_commit_cannot_refuse_an_install_before_the_remote_answers(
+    reading: str,
+) -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.failing.add(URL)
+    tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = reading
+
+    snapshot = await tracked.poll(on_ref("v1.3"))
+
+    assert plan(snapshot) == InstallPlan({}, "OTA", False)
+
+
+@pytest.mark.parametrize("reading", ["1234567", "v1.5"])
+async def test_a_branch_keeps_following_commits_after_restarting_during_a_git_outage(
+    reading: str,
+) -> None:
+    tracked = InMemoryTrackedConfig()
+    await tracked.installed(commits={f"{URL}@v1.3": "1234567" + "0" * 33})
+    tracked.remote.failing.add(URL)
+    tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = reading
+
+    snapshot = await tracked.poll(on_ref("v1.3"))
+
+    assert plan(snapshot) == InstallPlan({}, "OTA", False)
+
+
 async def test_a_first_poll_remote_failure_cannot_hide_a_known_yaml_downgrade() -> None:
     tracked = InMemoryTrackedConfig()
     tracked.remote.failing.add(URL)
@@ -454,6 +481,39 @@ async def test_a_first_poll_remote_failure_cannot_hide_a_known_yaml_downgrade() 
         "install_refused_downgrade",
         {"source": "marsrelay", "reported": "v1.5", "planned": "v1.3"},
     )
+
+
+async def test_repeated_installs_during_a_git_outage_warn_once_about_a_bad_reading(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.failing.add(URL)
+    key = GitSource("marsrelay", URL, "v1.4").sensor_key
+    tracked.readings[key] = "unavailable"
+
+    plan(await tracked.poll(on_ref("v1.4")))
+    plan(await tracked.poll())
+
+    warnings = [message for level, message in _logged(caplog) if level == "WARNING"]
+    assert sum("Installed Git Sensor for marsrelay" in message for message in warnings) == 1
+
+
+async def test_an_install_during_a_git_outage_records_the_tag_built_from_yaml() -> None:
+    tracked = InMemoryTrackedConfig()
+    await tracked.installed(tags={URL: "v1.2"})
+    tracked.remote.failing.add(URL)
+    key = GitSource("marsrelay", URL, "v1.4").sensor_key
+    tracked.readings[key] = "v1.2"
+
+    build = plan(await tracked.poll(on_ref("v1.4")))
+    assert build.rewrites == ()
+    await tracked.installed(tags=dict(build.tags))
+
+    tracked.remote.failing.clear()
+    tracked.remote.tag(URL, "v1.4", "c2")
+    tracked.readings[key] = "unavailable"
+    await tracked.poll()
+    assert tracked.shown() == (versions("v1.4", "v1.4"),)
 
 
 async def test_a_tag_ref_follows_releases_over_newer_version_tags() -> None:
@@ -602,18 +662,23 @@ async def test_a_remote_that_fails_keeps_its_last_known_latest_commit() -> None:
     assert tracked.shown() == (ShownSource("marsrelay", "c1", "c2"),)
 
 
-async def test_an_unreachable_new_branch_cannot_inherit_the_previous_refs_versions() -> None:
+@pytest.mark.parametrize("branch", ["dev", "v1.5"])
+async def test_an_unreachable_new_branch_cannot_inherit_the_previous_refs_versions(
+    branch: str,
+) -> None:
     tracked = InMemoryTrackedConfig()
+    tracked.remote.tag(URL, "v1.3", "c0")
     tracked.remote.tag(URL, "v1.4", "c1")
-    await tracked.poll(on_ref("v1.4"))
+    await tracked.poll(on_ref("v1.3"))
     tracked.remote.failing.add(URL)
-    tracked.readings[GitSource("marsrelay", URL, "dev").sensor_key] = "deadbee"
+    tracked.readings[GitSource("marsrelay", URL, branch).sensor_key] = "deadbee"
 
-    await tracked.poll(on_ref("dev"))
+    snapshot = await tracked.poll(on_ref(branch))
+    assert plan(snapshot).rewrites == ()
     assert tracked.shown() == ()
 
     tracked.remote.failing.clear()
-    tracked.remote.branch(URL, "dev", "c2")
+    tracked.remote.branch(URL, branch, "c2")
     await tracked.poll()
     assert tracked.shown() == (ShownSource("marsrelay", "deadbee", "c2"),)
 

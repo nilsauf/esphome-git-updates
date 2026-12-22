@@ -214,7 +214,7 @@
     "unset_ref": "Unset Ref",
     "commit": "Commit hash (7–40 hexadecimal characters)",
     "version": "Version Tag (for example v1.4 or 1.4.0)",
-    "either": "Commit or version, depending on the remote",
+    "either": "Commit or version, depending on the remote. Use a commit hash (7–40 hexadecimal characters) or a Version Tag (for example v1.4).",
     "no_reading": "No reading",
     "fallback": "Unusable reading. The Installed Record will be used until a valid value arrives."
   }

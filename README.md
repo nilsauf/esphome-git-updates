@@ -83,7 +83,7 @@ If your firmware reports which commits or versions it runs, choose the correspon
 
 Setup skips this step if you have no Linked Device, no enabled sensors on it or no trackable Git Sources. If the Device Builder cannot read the YAML, choose **Retry** to read it again or **Continue without sensors** to keep the Linked Device and finish setup.
 
-On **Check sensor readings**, verify that the sensor reports the installed value for that repository. Use a commit hash of 7–40 hexadecimal characters for Latest Commit, or a Version Tag such as `v1.4` or `1.4.0` for Releases and Version Tags. For an Unset Ref, setup may need the first Git poll to know which format applies.
+On **Check sensor readings**, verify that the sensor reports the installed value for that repository. Use a commit hash of 7–40 hexadecimal characters for Latest Commit, or a Version Tag such as `v1.4` or `1.4.0` for Releases and Version Tags. For an Unset Ref or a name like `v1.4` that could be a branch, the preview accepts either format until Git confirms what the Source follows.
 
 Choose **Change selections** to correct a choice or **Save selections** to finish. You can save even if the device is offline or the preview warns about an unusable reading. The integration uses the Installed Record until the sensor reports a valid value.
 
@@ -171,14 +171,20 @@ packages:
     refresh: always
 ```
 
-Floating Refs (a branch, or a tag that is not a Version Tag such as `stable`) follow their Latest Commit. An Unset Ref (a Git Source with no ref) follows the GitHub Releases or Version Tags of its repository as a Tag Ref does, and its Latest Commit only while the repository has neither; when it starts following a version, that version counts as installed, and the first Install of a newer one adds the ref (`ref: v1.5.0` after `url:`, or `@v1.5.0` on the `github://` shorthand). An Unset Ref in a flow-style mapping (`{type: git, url: ...}`) keeps following its Latest Commit, as no ref can be inserted there. A Tag Ref (a Version Tag such as `v1.2.3`) follows the newest GitHub Release (drafts, prereleases and non-version tags ignored), or, when the repository has no Releases or is not on GitHub, the highest Version Tag on its remote. Install writes the version shown into the YAML through the Device Builder (refusing if the file changed since it was read), then compiles and uploads; it rewrites the Tag Ref wherever its text is written: in the device YAML, an `!include`d or local-package file, the `@tag` of a `github://` shorthand, or a substitution used only for that ref, and in each of those places when the same Tag Ref is written more than once (see [ADR-0007](docs/adr/0007-install-rewrites-tag-refs.md)). A version YAML would read as a number, such as `1.10`, is written quoted. A Tag Ref whose text is shared (a substitution used elsewhere or defined twice, an include's `vars:`, a ref built from several parts, or the same repository at two different refs) is logged as untrackable instead. Pinned Refs (a commit) never produce an update. See [ADR-0004](docs/adr/0004-require-refresh-always.md) for why a Clean Build is not a substitute.
+Floating Refs follow their Latest Commit. These include all branches and moving tags such as `stable`. Pinned Refs name a commit and never produce an update. See [ADR-0004](docs/adr/0004-require-refresh-always.md) for why a Clean Build cannot replace `refresh: always`.
+
+A Tag Ref such as `v1.2.3` follows the newest GitHub Release, ignoring drafts, prereleases and non-version tags. If the repository has no Releases or is hosted elsewhere, it follows the highest Version Tag on its remote.
+
+An Unset Ref follows versions the same way, or the Latest Commit while there are no versions. The first version followed is an initial estimate of the Installed Tag. A valid Installed Git Sensor takes precedence. For example, if the first Release is `v1.5.0` and the sensor reports `v1.4.0`, Firmware offers `v1.5.0` immediately. Installing that update adds the first ref (`ref: v1.5.0` after `url:`, or `@v1.5.0` on the `github://` shorthand). An Unset Ref in a flow-style mapping (`{type: git, url: ...}`) keeps following its Latest Commit because no ref can be inserted there.
+
+When Firmware offers a newer Version Tag and the YAML does not already name it, Install writes that tag through the Device Builder before compiling and uploading. Install updates every occurrence, including in an `!include`d or local-package file, the `@tag` of a `github://` shorthand or a substitution used only for that ref. It quotes versions YAML would read as numbers, such as `1.10`. The integration skips refs that cannot be rewritten safely and refuses the Install if a file changed since it was read (see [ADR-0007](docs/adr/0007-install-rewrites-tag-refs.md)).
 
 ## How data is updated
 
 The integration polls the Device Builder and Git remotes. Home Assistant reports changes from the Linked Device as they happen.
 
 - **ESPHome version, every 5 minutes.** The Device Builder is asked for its ESPHome version, the Available ESPHome Version. If the Device Builder cannot be reached, the update entity becomes unavailable until a poll reaches it again. If it cannot be reached when the integration is set up, Home Assistant retries the setup later.
-- **Git Sources, every 30 minutes (the Git poll interval option, in minutes).** The integration reads the Configuration and every file it includes through the Device Builder, finds its Git Sources, and asks each Source's remote for its branches and tags. For a Tag Ref or Unset Ref on GitHub it also asks GitHub for the repository's Releases, and for each changed Source on GitHub it asks GitHub to compare the installed and latest commits, for the release notes. Changing the Git poll interval polls right away and then at the new interval. A failed poll keeps what the last good poll showed and logs why; a remote or GitHub that cannot be asked keeps its last answer. The update entity stays available.
+- **Git Sources, every 30 minutes (the Git poll interval option, in minutes).** The integration reads the Configuration and every file it includes through the Device Builder, finds its Git Sources, and asks each Source's remote for its branches and tags. For a Tag Ref or Unset Ref on GitHub it also asks GitHub for the repository's Releases, and for each changed Source on GitHub it asks GitHub to compare the installed and latest commits, for the release notes. Changing the Git poll interval polls right away and then at the new interval. A failed poll keeps what the last good poll showed and logs why. During a Git outage the integration reuses the last answer only for the same repository and ref. If GitHub cannot list Releases, the integration keeps its last answer. The update entity stays available.
 - **GitHub's rate limit.** Without a token, GitHub allows 60 requests an hour from your IP address, shared by every Tracked Config. Set the GitHub token option to raise it; a fine-grained token with no permissions is enough for public repositories.
 - **Release notes, when opened.** Opening the release notes asks GitHub again for any comparison still missing.
 - **Install, when pressed.** An Install reads the YAML again and plans from that read (which commits and versions it installs, which Tag Refs it rewrites) before anything is compiled, so it never installs from a stale poll.
@@ -215,11 +221,11 @@ Install checks the YAML, the remotes and the current sensor readings again. The 
 
 If a valid reading shows that a planned Version Tag is older than the Installed Tag, the whole Install stops before any file changes or jobs start. This also protects Git Sources when you install an ESPHome update.
 
-The entity supports **Install** (the `update.install` action, without `version` or `backup`) and **Skip**, as every Home Assistant update entity does. An Install:
+The entity supports **Install** (the `update.install` action, without `version` or `backup`) and **Skip**. An Install runs in three steps.
 
-1. reads the YAML again and checks it; it is refused if the device looks offline (every entity of its Linked Device is unavailable), the YAML cannot be read, or a check below fails;
-2. writes the newer Version Tag of each Tag Ref (and of each Unset Ref that follows versions) into the YAML through the Device Builder;
-3. runs a Clean Build if the option is set, then compiles and uploads over the air (to the Upload address option, by default the device's own address), reporting progress in `update_percentage`.
+1. The integration reads the YAML again and checks it. Install stops if the device looks offline (every other entity of the Linked Device is unavailable), the YAML cannot be read or a check below fails.
+2. The integration writes each newer Version Tag through the Device Builder if the YAML does not already name it.
+3. The Device Builder runs a Clean Build if enabled, then compiles and uploads over the air to the **Upload address** (the device's own address by default). Firmware reports progress in `update_percentage`.
 
 The action waits until the Install ends, and fails with the reason if the Install does not succeed. A failed Install, one the Device Builder deferred because the device is offline, and one that succeeded with ESPHome warnings each leave a persistent notification titled `<entry title>: <what happened>`, with the end of the build log for a failure.
 
@@ -344,7 +350,7 @@ Out of scope:
 - **A Deferred Install is refused.** When the device is offline, the Device Builder would keep the firmware and flash it once the device comes back. The integration never lets it: the queued update is cleared, nothing is installed, and the Install fails with "device offline". Install again once the device is online.
 - **An offline Linked Device is refused.** When every other entity of the Linked Device is unavailable, Install is refused before anything is compiled. A Linked Device with no other entities is never taken to be offline.
 - **Only what the Device Builder lists is visible.** Setup offers only the Configurations the Device Builder lists, and every file is read through the Device Builder. If it refuses to read an included file, the Git Sources in it are no longer checked (see the *Device Builder refused to read a file* Repair issue below).
-- **A Tag Ref is rewritten in the YAML on Install.** Installing a newer Version Tag writes it into the YAML through the Device Builder before compiling, wherever the ref is written, including an `!include`d file or a substitution ([ADR-0007](docs/adr/0007-install-rewrites-tag-refs.md)). The first Install of a newer version for an Unset Ref adds a ref. If the file changed since it was read, the Install is refused rather than overwriting your edit.
+- **An Install can rewrite the YAML.** If the YAML needs a new Version Tag, Install writes it through the Device Builder before compiling, wherever the ref is written, including an `!include`d file or a substitution ([ADR-0007](docs/adr/0007-install-rewrites-tag-refs.md)). The first Install of a newer version for an Unset Ref adds a ref. If the file changed since it was read, the Install is refused rather than overwriting your edit.
 
 ## Troubleshooting
 

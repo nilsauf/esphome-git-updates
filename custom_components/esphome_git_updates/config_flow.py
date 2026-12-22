@@ -268,7 +268,9 @@ class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
             return self.async_show_menu(step_id="retry", menu_options=["retry", "without_sensors"])
         if not discovery.sources:
             return self._finish_sensors()
-        await self.async_prepare_sensors(self._device_id, dict.fromkeys(discovery.sources))
+        await self.async_prepare_sensors(
+            self._device_id, {source: source.initial_sensor_format for source in discovery.sources}
+        )
         return await self.async_step_sensors()
 
     async def async_step_without_sensors(
@@ -412,7 +414,7 @@ class EsphomeGitUpdatesOptionsFlow(SensorFlow, OptionsFlow):
     def _finish_sensors(self, selections: dict[str, str] | None = None) -> ConfigFlowResult:
         entry = self.config_entry
         if entry.state is ConfigEntryState.LOADED:
-            entry.runtime_data.git_coordinator.sensors.async_select(selections or {})
+            entry.runtime_data.git_coordinator.async_select_sensors(selections or {})
         options = dict(entry.options)
         if selections:
             options[CONF_INSTALLED_GIT_SENSORS] = selections
