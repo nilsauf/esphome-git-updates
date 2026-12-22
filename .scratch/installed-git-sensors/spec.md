@@ -1,6 +1,6 @@
 # Installed Git Sensors for ESPHome Git Updates
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
