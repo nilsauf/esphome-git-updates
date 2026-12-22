@@ -11,7 +11,10 @@ from homeassistant.const import CONF_DEVICE_ID, STATE_UNAVAILABLE
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_track_entity_registry_updated_event,
+    async_track_state_change_event,
+)
 
 from .git_sources import GitSource
 
@@ -37,7 +40,7 @@ class InstalledGitSensors:
         self._device_id = device_id
         self._changed = changed
         self._selections: Mapping[str, str] = {}
-        self._unsubscribe: Callable[[], None] | None = None
+        self._unsubscribers: list[Callable[[], None]] = []
 
     @callback
     def async_select(self, selections: Mapping[str, str]) -> None:
@@ -51,17 +54,43 @@ class InstalledGitSensors:
             if (sensor := registry.async_get(registry_id)) is not None
         ]
         if entities:
-            self._unsubscribe = async_track_state_change_event(
-                self._hass, entities, self._state_changed
+            self._unsubscribers.append(
+                async_track_state_change_event(self._hass, entities, self._state_changed)
+            )
+            self._unsubscribers.append(
+                async_track_entity_registry_updated_event(
+                    self._hass, entities, self._registry_changed
+                )
+            )
+        if len(entities) < len(selections):
+            # HA can restore a removed registry entry under a different entity ID.
+            self._unsubscribers.append(
+                self._hass.bus.async_listen(
+                    er.EVENT_ENTITY_REGISTRY_UPDATED,
+                    self._registry_changed,
+                    event_filter=self._is_restored,
+                )
             )
         self._changed()
 
     @callback
     def async_close(self) -> None:
         """Stop listening when the entry unloads."""
-        if self._unsubscribe is not None:
-            self._unsubscribe()
-            self._unsubscribe = None
+        for unsubscribe in self._unsubscribers:
+            unsubscribe()
+        self._unsubscribers.clear()
+
+    @callback
+    def _registry_changed(self, event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        """Resolve the saved registry IDs again so both listeners follow renames."""
+        self.async_select(self._selections)
+
+    @callback
+    def _is_restored(self, data: er.EventEntityRegistryUpdatedData) -> bool:
+        if data["action"] != "create":
+            return False
+        sensor = er.async_get(self._hass).async_get(data["entity_id"])
+        return sensor is not None and sensor.id in self._selections.values()
 
     @callback
     def _state_changed(self, event: Event[EventStateChangedData]) -> None:
