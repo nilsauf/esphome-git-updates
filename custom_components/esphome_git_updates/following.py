@@ -40,6 +40,7 @@ from .git_sources import (
     RefKind,
     RefLocation,
     rewritten,
+    without_userinfo,
 )
 from .github import Comparison, GitHubError, Release
 from .install import InstallPlan, YamlRewrite
@@ -618,13 +619,15 @@ class FollowedSources:
                 self._releases_outages.failed(
                     url,
                     "cannot ask GitHub for the Releases of %s, keeping the last answer: %s",
-                    url,
+                    without_userinfo(url),
                     result,
                 )
             elif isinstance(result, BaseException):
                 raise result
             else:
-                self._releases_outages.recovered(url, "GitHub lists the Releases of %s again", url)
+                self._releases_outages.recovered(
+                    url, "GitHub lists the Releases of %s again", without_userinfo(url)
+                )
                 answers[url] = result
         self._answers = answers
         self._releases_outages.keep_only(urls)

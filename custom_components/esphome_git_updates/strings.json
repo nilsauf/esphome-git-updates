@@ -66,6 +66,26 @@
         "data": {
           "device_id": "Device"
         }
+      },
+      "sensors": {
+        "title": "Installed Git Sensors",
+        "description": "Choose an enabled sensor on the Linked Device for each Git Source it reports. Leave any other fields blank to use the Installed Record."
+      },
+      "retry": {
+        "title": "Git Sources unavailable",
+        "description": "The Device Builder could not read the Configuration or one of its included files. You can try again or finish setup without selecting any sensors.",
+        "menu_options": {
+          "retry": "Retry",
+          "without_sensors": "Continue without sensors"
+        }
+      },
+      "sensor_preview": {
+        "title": "Check sensor readings",
+        "description": "{readings}",
+        "menu_options": {
+          "save_sensors": "Save selections",
+          "sensors": "Change selections"
+        }
       }
     },
     "error": {
@@ -73,7 +93,9 @@
       "cannot_connect": "Could not connect to the Device Builder.",
       "invalid_auth": "The Device Builder refused the username or password.",
       "unsupported_version": "This Device Builder version is not supported.",
-      "not_linkable_device": "Pick a device of the ESPHome or MQTT integration."
+      "not_linkable_device": "Pick a device of the ESPHome or MQTT integration.",
+      "duplicate_sensor": "Choose a different sensor for each Git Source or leave the field blank.",
+      "ineligible_sensor": "Choose an enabled sensor on the Linked Device."
     },
     "abort": {
       "already_configured": "This Configuration is already tracked.",
@@ -156,5 +178,13 @@
     "git_sources_unreadable": {
       "message": "Cannot read the Git Sources of {configuration}: {error}"
     }
+  },
+  "common": {
+    "unset_ref": "Unset Ref",
+    "commit": "Commit hash (7–40 hexadecimal characters)",
+    "version": "Version Tag (for example v1.4 or 1.4.0)",
+    "either": "Commit or version, depending on the remote",
+    "no_reading": "No reading",
+    "fallback": "Unusable reading. The Installed Record will be used until a valid value arrives."
   }
 }

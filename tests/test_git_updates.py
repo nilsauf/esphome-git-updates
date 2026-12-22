@@ -208,6 +208,32 @@ async def test_the_yaml_and_its_includes_are_read_from_the_device_builder_but_ne
     assert "!secret private_repo" in caplog.text
 
 
+async def test_discovery_and_remote_warnings_omit_repository_credentials(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    private = "https://deploy:password@git.example/team/private.git?token=secret"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{(tmp_path / 'gone').as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", private)
+    builder.files[CONFIGURATION] = f"""
+external_components:
+  - source: {{type: git, url: '{private}'}}
+  - source: {{type: git, url: '{private}', ref: !secret private_ref}}
+"""
+    await set_up(hass, builder)
+
+    warnings = "\n".join(
+        record.getMessage() for record in caplog.records if record.levelname == "WARNING"
+    )
+    assert "flow-style" in warnings and "!secret private_ref" in warnings
+    assert "cannot ask the remote" in warnings and "private.git" in warnings
+    assert all(secret not in warnings for secret in ("deploy", "password", "token=secret"))
+
+
 def _config_at(url: str, ref: str) -> str:
     """A Tracked Config with one external component from *url* at *ref*."""
     return (
@@ -304,7 +330,7 @@ async def test_a_yaml_that_cannot_be_parsed_fails_the_git_poll_with_a_translated
 ) -> None:
     entry = await set_up(hass, builder)
     git = entry.runtime_data.git_coordinator
-    builder.files[CONFIGURATION] = "external_components: [\n"
+    builder.files[CONFIGURATION] = "external_components: [https://user:password@git.example/x\n"
 
     await git.async_refresh()
 
@@ -314,6 +340,7 @@ async def test_a_yaml_that_cannot_be_parsed_fails_the_git_poll_with_a_translated
     assert git.last_exception.translation_placeholders is not None
     assert git.last_exception.translation_placeholders["configuration"] == CONFIGURATION
     assert git.last_exception.translation_placeholders["error"]
+    assert "password" not in git.last_exception.translation_placeholders["error"]
 
 
 async def test_a_configuration_the_device_builder_no_longer_has_fails_the_git_poll_translated(

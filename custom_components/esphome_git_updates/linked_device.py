@@ -14,6 +14,15 @@ from homeassistant.helpers import entity_registry as er
 _LOGGER = logging.getLogger(__name__)
 
 
+def eligible_sensors(hass: HomeAssistant, device_id: str) -> dict[str, er.RegistryEntry]:
+    """Enabled sensors on the Linked Device, including those with no state yet."""
+    return {
+        entry.entity_id: entry
+        for entry in er.async_entries_for_device(er.async_get(hass), device_id)
+        if entry.domain == "sensor"
+    }
+
+
 class LinkedDevice:
     """A Tracked Config's Linked Device, read from the registries whenever asked."""
 

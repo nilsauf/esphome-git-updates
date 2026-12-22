@@ -66,6 +66,26 @@
         "data": {
           "device_id": "Gerät"
         }
+      },
+      "sensors": {
+        "title": "Sensoren für installierte Git-Versionen",
+        "description": "Wähle für jede vom verknüpften Gerät gemeldete Git-Quelle einen aktivierten Sensor dieses Geräts. Lass andere Felder leer, um die gespeicherten Installationsdaten zu verwenden."
+      },
+      "retry": {
+        "title": "Git-Quellen nicht verfügbar",
+        "description": "Der Device Builder konnte die Konfiguration oder eine eingebundene Datei nicht lesen. Du kannst es erneut versuchen oder die Einrichtung ohne Sensorauswahl abschließen.",
+        "menu_options": {
+          "retry": "Erneut versuchen",
+          "without_sensors": "Ohne Sensoren fortfahren"
+        }
+      },
+      "sensor_preview": {
+        "title": "Sensorwerte prüfen",
+        "description": "{readings}",
+        "menu_options": {
+          "save_sensors": "Auswahl speichern",
+          "sensors": "Auswahl ändern"
+        }
       }
     },
     "error": {
@@ -73,7 +93,9 @@
       "cannot_connect": "Verbindung zum Device Builder fehlgeschlagen.",
       "invalid_auth": "Der Device Builder hat den Benutzernamen oder das Passwort abgelehnt.",
       "unsupported_version": "Diese Version des Device Builders wird nicht unterstützt.",
-      "not_linkable_device": "Wähle ein Gerät der ESPHome- oder MQTT-Integration."
+      "not_linkable_device": "Wähle ein Gerät der ESPHome- oder MQTT-Integration.",
+      "duplicate_sensor": "Wähle für jede Git-Quelle einen anderen Sensor oder lass das Feld leer.",
+      "ineligible_sensor": "Wähle einen aktivierten Sensor des verknüpften Geräts."
     },
     "abort": {
       "already_configured": "Diese Konfiguration wird bereits überwacht.",
@@ -156,5 +178,13 @@
     "git_sources_unreadable": {
       "message": "Die Git-Quellen von {configuration} können nicht gelesen werden: {error}"
     }
+  },
+  "common": {
+    "unset_ref": "Ref nicht gesetzt",
+    "commit": "Commit-Hash (7–40 Hexadezimalzeichen)",
+    "version": "Versions-Tag (zum Beispiel v1.4 oder 1.4.0)",
+    "either": "Commit oder Version, abhängig vom Repository",
+    "no_reading": "Kein Messwert",
+    "fallback": "Unbrauchbarer Sensorwert. Bis ein gültiger Wert vorliegt, gelten die gespeicherten Installationsdaten."
   }
 }

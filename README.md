@@ -77,6 +77,16 @@ With a Linked Device, the update entity is added to that device, the Installed E
 
 Leave it empty to give the update entity a device of its own, named after the entry. The integration then cannot see what the device runs: it assumes the device already runs the Device Builder's ESPHome version at setup, so it offers an ESPHome update only once that version changes, and after that the Installed ESPHome Version is what the last successful Install built. Installs are not checked for an offline device. The Linked Device cannot be changed later; remove the entry and add it again to change it.
 
+### 4. Installed Git Sensors
+
+If your firmware reports which commits or versions it runs, choose the corresponding **Installed Git Sensors** on the Linked Device. Setup shows one optional picker for each distinct Git Source it can track, including those in local packages and included files. Each picker names the repository and ref. **Unset Ref** means the YAML leaves the ref out. Use each sensor only once. Leave any picker blank to use the Installed Record for that Git Source.
+
+Setup skips this step if you have no Linked Device, no enabled sensors on it or no trackable Git Sources. If the Device Builder cannot read the YAML, choose **Retry** to read it again or **Continue without sensors** to keep the Linked Device and finish setup.
+
+On **Check sensor readings**, verify that the sensor reports the installed value for that repository. Use a commit hash of 7–40 hexadecimal characters for Latest Commit, or a Version Tag such as `v1.4` or `1.4.0` for Releases and Version Tags. For an Unset Ref, setup may need the first Git poll to know which format applies.
+
+Choose **Change selections** to correct a choice or **Save selections** to finish. You can save even if the device is offline or the preview warns about an unusable reading. The integration uses the Installed Record until the sensor reports a valid value.
+
 ## Options
 
 Open the entry's options with **Configure** on **Settings → Devices & services → ESPHome Git Updates**. Changing an option does not reload the entry, so it never interrupts a running Install.
