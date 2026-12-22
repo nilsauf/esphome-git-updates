@@ -217,7 +217,9 @@ The entity supports **Install** (the `update.install` action, without `version` 
 2. writes the newer Version Tag of each Tag Ref (and of each Unset Ref that follows versions) into the YAML through the Device Builder;
 3. runs a Clean Build if the option is set, then compiles and uploads over the air (to the Upload address option, by default the device's own address), reporting progress in `update_percentage`.
 
-The action waits until the Install ends, and fails with the reason if the Install does not succeed. A failed Install, one the Device Builder deferred because the device is offline, and one that succeeded with ESPHome warnings each leave a persistent notification titled `<entry title>: <what happened>`, with the end of the build log for a failure. A successful Install records what it installed, so the entity turns `off` (with a Linked Device and a new ESPHome version, once the device has restarted and reports that version). An Install still running when Home Assistant stops is picked up again at the next start.
+The action waits until the Install ends, and fails with the reason if the Install does not succeed. A failed Install, one the Device Builder deferred because the device is offline, and one that succeeded with ESPHome warnings each leave a persistent notification titled `<entry title>: <what happened>`, with the end of the build log for a failure.
+
+If Home Assistant restarts during an Install, it resumes following the Device Builder's jobs. Sensor changes update **Firmware** without changing the running build. Once the upload succeeds, the integration records the build and finishes the Install without waiting for the device to reconnect.
 
 ### Repair issues
 
@@ -236,7 +238,7 @@ If a manually located Device Builder rejects the stored username and password, t
 ## Use cases
 
 - **A shared component repository that follows `main`.** Several devices pull `external_components` from your own repository at `ref: main` with `refresh: always`. Each push to `main` shows an update on each of those devices, with the new commits in the release notes; Install builds and flashes the commit that was latest when you pressed it.
-- **A Configuration pinned to a release.** A device uses `external_components` at `ref: v1.4.0`, a Tag Ref. When the repository publishes Release `v1.5.0`, the entity offers it with its release notes, and Install rewrites the ref to `v1.5.0` in the YAML before building, so the YAML always says what the device runs.
+- **A Configuration pinned to a release.** A device uses `external_components` at `ref: v1.4.0`, a Tag Ref. When the repository publishes Release `v1.5.0`, the entity offers it with its release notes, and Install rewrites the ref to `v1.5.0` in the YAML before building.
 - **A fleet of devices built from one Configuration.** Several identical devices share one remote `packages:` repository. Add the integration once per device's Configuration; each device gets its own update entity, so you can install on one device first and on the rest once it works.
 - **Keeping ESPHome itself current.** Even a Configuration with no Git Sources gets an update whenever the Device Builder's ESPHome version changes, with progress and a notification on failure, from the same entity as its Git Sources.
 
@@ -262,7 +264,7 @@ actions:
            or state_attr('update.living_room_sensor_firmware', 'latest_version') }}
 ```
 
-Install at night, and report how it went. `continue_on_error` lets the automation report a failed Install instead of stopping. A failure keeps the entity `on`; after a success it turns `off`, which can take until the device has restarted and reconnected:
+Install at night and report whether **Firmware** turns `off` within five minutes. The automation continues after an Install error. A slow reboot or a sensor still reporting the old version can also leave the update visible.
 
 ```yaml
 alias: Install ESPHome Git updates at night
@@ -286,9 +288,9 @@ actions:
       title: Living room sensor
       message: >-
         {% if wait.completed %}
-          Installed {{ state_attr('update.living_room_sensor_firmware', 'installed_version') }}.
+          Firmware reports {{ state_attr('update.living_room_sensor_firmware', 'installed_version') }}.
         {% else %}
-          Install did not succeed; see the notification in Home Assistant.
+          The update may still be pending. Check Home Assistant notifications and the device readings.
         {% endif %}
 ```
 
@@ -357,6 +359,14 @@ The initial Installed Tag comes from the YAML or, for an Unset Ref, the first ve
 ### Install would downgrade a Git Source
 
 If the device reports `v1.5`, the latest Release is `v1.4` and your YAML names `v1.3`, Firmware offers no Git update. Install would still build `v1.3`. Check the selected sensor under **Configure**. If the reading is correct, set the named Git Source's ref in the YAML to the installed version or a newer available tag, then retry.
+
+### Firmware still shows an update after upload
+
+Give the device time to reboot. **Firmware** can stay `on` while the Linked Device reports the old ESPHome version or an Installed Git Sensor reports an older commit or tag. The integration never retries automatically. If the sensor goes offline, Firmware uses the commit or tag from the last successful Install, even after a Home Assistant restart. A valid reading takes precedence again immediately.
+
+### Compilation or upload failed after the YAML changed
+
+The YAML keeps its new ref. The Installed Record still holds the previous successful build or the initial estimate. Check the failure notification, fix the problem and press **Install** again once the device is online. If the target is unchanged, the retry uses the updated YAML without rewriting it.
 
 ### Repair issues
 
