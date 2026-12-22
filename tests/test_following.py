@@ -141,7 +141,7 @@ class InMemoryTrackedConfig:
             self.github,
             self.record,
             lambda: "node",
-            lambda source: self.readings.get(source.sensor_key),
+            self.readings.get,
         )
         self.yaml = ""
 
@@ -584,6 +584,22 @@ async def test_a_remote_that_fails_keeps_its_last_known_latest_commit() -> None:
     assert tracked.shown() == (ShownSource("marsrelay", "c1", "c2"),)
 
 
+async def test_an_unreachable_new_branch_cannot_inherit_the_previous_refs_versions() -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.tag(URL, "v1.4", "c1")
+    await tracked.poll(on_ref("v1.4"))
+    tracked.remote.failing.add(URL)
+    tracked.readings[GitSource("marsrelay", URL, "dev").sensor_key] = "deadbee"
+
+    await tracked.poll(on_ref("dev"))
+    assert tracked.shown() == ()
+
+    tracked.remote.failing.clear()
+    tracked.remote.branch(URL, "dev", "c2")
+    await tracked.poll()
+    assert tracked.shown() == (ShownSource("marsrelay", "deadbee", "c2"),)
+
+
 async def test_an_unset_ref_that_switched_to_versions_keeps_them_while_its_remote_fails() -> None:
     tracked = InMemoryTrackedConfig()
     tracked.remote.branch(URL, "main", "c1")
@@ -610,6 +626,34 @@ async def test_a_first_version_tag_switches_an_unset_ref_to_versions_without_off
 
     assert tracked.shown() == (versions("v1.0.0", "v1.0.0"),)
     assert tracked.followed.changes() == []
+
+
+@pytest.mark.parametrize("release", [False, True])
+async def test_an_unset_ref_rechecks_the_same_sensor_when_it_starts_following_versions(
+    release: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    tracked = InMemoryTrackedConfig()
+    key = GitSource("marsrelay", URL, None).sensor_key
+    tracked.remote.branch(URL, "main", "c1")
+    tracked.readings[key] = "deadbee"
+    await tracked.poll(on_ref(None))
+    assert tracked.shown() == (ShownSource("marsrelay", "deadbee", "c1"),)
+
+    tracked.remote.tag(URL, "v1.4", "c2")
+    if release:
+        tracked.remote.tag(URL, "v1.5", "c3")
+        tracked.github.release(URL, "v1.4")
+    await tracked.poll()
+    assert tracked.shown() == (versions("v1.4", "v1.4"),)
+    await tracked.poll()
+    await tracked.poll(on_ref("v1.4"))
+    assert [level for level, _ in _logged(caplog)] == ["WARNING"]
+    assert "Installed Git Sensor for marsrelay" in _logged(caplog)[0][1]
+
+    tracked.readings[key] = "v1.2"
+    (shown,) = tracked.shown()
+    assert (shown.installed, shown.latest) == ("v1.2", "v1.4")
+    assert [level for level, _ in _logged(caplog)] == ["WARNING", "INFO"]
 
 
 async def test_nothing_newer_is_offered_while_github_has_never_answered() -> None:

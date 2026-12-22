@@ -94,7 +94,7 @@ class InstalledVersions:
     def __init__(
         self,
         record: InstalledRecord,
-        read_sensor: Callable[[GitSource], str | None],
+        read_sensor: Callable[[str], str | None],
         outages: _Outages,
     ) -> None:
         self.record = record
@@ -102,31 +102,35 @@ class InstalledVersions:
         self._outages = outages
 
     def installed_commit(self, source: GitSource, latest: str) -> str | None:
-        reading = self.reading(source, is_commit_hash)
+        reading = self.reading(source, versions=False)
         if reading is None:
             return self.record.installed_commit(source.key)
         commit = reading.lower()
         return latest if latest.lower().startswith(commit) else commit
 
     def installed_tag(self, source: GitSource) -> _InstalledTag:
-        reported = self.reading(source, is_version_tag)
+        reported = self.reading(source, versions=True)
         tag = reported or self.record.installed_tag(source.url) or source.ref or ""
         return _InstalledTag(tag, reported is not None)
 
-    def reading(self, source: GitSource, valid: Callable[[str], bool]) -> str | None:
+    def reading(self, source: GitSource, *, versions: bool) -> str | None:
         """A usable Installed Git Sensor reading for what this Source follows."""
-        state = self._read_sensor(source)
+        state = None
+        for key in source.sensor_keys(versions):
+            if (state := self._read_sensor(key)) is not None:
+                break
+        # A continuous outage can span the first tag written for an Unset Ref.
+        warning = source.url if versions or source.ref is None else source.key
+        valid = is_version_tag if versions else is_commit_hash
         value = state.strip() if state is not None else None
         if value is not None and not valid(value):
             self._outages.failed(
-                source.sensor_key,
+                warning,
                 "Installed Git Sensor for %s has no usable reading, using the Installed Record",
                 source.name,
             )
             return None
-        self._outages.recovered(
-            source.sensor_key, "Installed Git Sensor warning for %s cleared", source.name
-        )
+        self._outages.recovered(warning, "Installed Git Sensor warning for %s cleared", source.name)
         return value
 
 
@@ -500,7 +504,7 @@ class FollowedSources:
         github: GitHub,
         record: InstalledRecord,
         title: Callable[[], str],
-        read_sensor: Callable[[GitSource], str | None],
+        read_sensor: Callable[[str], str | None],
     ) -> None:
         self._remote = remote
         self._github = github
@@ -599,8 +603,11 @@ class FollowedSources:
         followed: dict[str, _FollowedSource] = {}
         for source, result in zip(discovery.sources, results, strict=True):
             if isinstance(result, GitRemoteError):
-                # It may have switched between following Latest Commit and versions.
-                kept = previous.get(source.key) or previous.get(source.url)
+                # Only a ref capable of following versions can reuse the
+                # repository's last known tags while its remote is unavailable.
+                kept = previous.get(source.key)
+                if kept is None and source.kind is not RefKind.FLOATING and source.written_at:
+                    kept = previous.get(source.url)
                 self._remote_outages.failed(source.key, _remote_failure(kept), source.name, result)
                 if kept is not None:
                     followed[kept.key] = replace(kept, source=source)
@@ -610,7 +617,9 @@ class FollowedSources:
             self._remote_outages.recovered(source.key, "%s is reachable again", source.name)
             followed[result.key] = result
         self._remote_outages.keep_only(source.key for source in discovery.sources)
-        self._sensor_outages.keep_only(source.sensor_key for source in discovery.sources)
+        self._sensor_outages.keep_only(
+            each.source.url if each.source.ref is None else each.key for each in followed.values()
+        )
         followed = await self._with_releases(followed)
         await self._seed(discovery, followed)
         # Only a Source following Latest Commit can be built stale: a Pinned Ref

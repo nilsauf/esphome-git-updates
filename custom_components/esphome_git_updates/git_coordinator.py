@@ -23,7 +23,7 @@ from .github import GitHub
 from .install import InstallPlan
 from .installed_record import InstalledRecord
 from .linked_device import InstalledGitSensors
-from .options import Options
+from .options import CONF_INSTALLED_GIT_SENSORS, Options
 from .pre_install import PreInstallIssues
 from .versions import ShownSource
 
@@ -191,7 +191,27 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
         # A poll that fails from here on changes nothing it saw.
         async with self._followed.async_poll(discovery, files) as snapshot:
             self._pre_install_issues.report(snapshot.check)
+        self._remember_tag_sensors(snapshot)
         return snapshot
+
+    def _remember_tag_sensors(self, snapshot: Snapshot) -> None:
+        """Only once a remote identifies a Tag Ref can its sensor follow tag upgrades."""
+        entry = self.config_entry
+        saved = Options.of(entry.options).installed_git_sensors
+        if not saved:
+            return
+        selections = dict(saved)
+        for source, versions in snapshot.sensor_formats().items():
+            if versions:
+                key, *previous = source.sensor_keys(versions)
+                for old in previous:
+                    if old in selections:
+                        selections[key] = selections.pop(old)
+        if selections != saved:
+            self.hass.config_entries.async_update_entry(
+                entry, options={**entry.options, CONF_INSTALLED_GIT_SENSORS: selections}
+            )
+            self.sensors.async_select(selections)
 
     def _log_untrackable(self, untrackable: tuple[str, ...]) -> None:
         if untrackable != self._untrackable:

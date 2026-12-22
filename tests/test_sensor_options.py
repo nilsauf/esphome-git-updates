@@ -60,6 +60,125 @@ async def _pickers(hass: HomeAssistant, entry: MockConfigEntry) -> ConfigFlowRes
     return result
 
 
+@pytest.mark.parametrize("change_repository", [False, True])
+async def test_switching_repositories_or_version_named_branches_requires_a_fresh_choice(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+    change_repository: bool,
+) -> None:
+    marsrelay.push("v1.2")
+    builder.files[CONFIGURATION] = builder.files[CONFIGURATION].replace(
+        "    refresh:", "      ref: v1.2\n    refresh:"
+    )
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "deadbee")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, "v1.2")
+    )
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.attributes["installed_version"] == "2026.10.1 (marsrelay deadbee)"
+
+    if change_repository:
+        other = GitRepo(marsrelay.path.parent / "other" / "marsrelay")
+        latest = other.push("v1.2")
+        builder.files[CONFIGURATION] = builder.files[CONFIGURATION].replace(
+            marsrelay.url, other.url
+        )
+    else:
+        latest = marsrelay.push("v1.3")
+        builder.files[CONFIGURATION] = builder.files[CONFIGURATION].replace("v1.2", "v1.3")
+    await tick(hass, freezer, 30.1)
+    hass.states.async_set(sensor.entity_id, "abc1234")
+    await hass.async_block_till_done()
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None and state.state == STATE_OFF
+    assert state.attributes["installed_version"] == f"2026.10.1 (marsrelay {latest[:7]})"
+
+    form = await _pickers(hass, entry)
+    schema = form["data_schema"]
+    assert schema is not None
+    (key,) = schema.schema
+    assert "marsrelay" in str(key)
+    assert not (key.description or {}).get("suggested_value")
+
+
+@pytest.mark.parametrize("offline", [False, True])
+async def test_configure_keeps_the_selection_as_a_tag_ref_advances(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+    offline: bool,
+) -> None:
+    marsrelay.tag("v1.2")
+    marsrelay.tag("v1.3")
+    builder.files[CONFIGURATION] = builder.files[CONFIGURATION].replace(
+        "    refresh:", "      ref: v1.2\n    refresh:"
+    )
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "v1.1")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, "v1.2")
+    )
+    if offline:
+        moved = marsrelay.path.rename(marsrelay.path.with_name("offline"))
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        moved.rename(marsrelay.path)
+    form = await _pickers(hass, entry)
+    schema = form["data_schema"]
+    assert schema is not None
+    (key,) = schema.schema
+    assert key.description["suggested_value"] == sensor.entity_id
+    options = hass.config_entries.options
+    preview = await options.async_configure(form["flow_id"], {str(key): sensor.entity_id})
+    await options.async_configure(preview["flow_id"], {"next_step_id": "save_sensors"})
+
+    builder.files[CONFIGURATION] = builder.files[CONFIGURATION].replace("v1.2", "v1.3")
+    await tick(hass, freezer, 30.1)
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.attributes["installed_version"] == "2026.10.1 (marsrelay v1.1)"
+
+
+async def test_removing_a_tag_ref_cannot_supply_a_commit_for_the_default_branch(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    marsrelay.tag("v1.4")
+    builder.files[CONFIGURATION] = builder.files[CONFIGURATION].replace(
+        "    refresh:", "      ref: v1.4\n    refresh:"
+    )
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "v1.3")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, "v1.4")
+    )
+
+    # This Unset Ref cannot gain a tag, even though the remote has one.
+    builder.files[CONFIGURATION] = (
+        f"{OTA}external_components:\n  - source: {{type: git, url: {marsrelay.url}}}\n"
+        "    refresh: always\n"
+    )
+    await tick(hass, freezer, 30.1)
+    hass.states.async_set(sensor.entity_id, "abc1234")
+    await hass.async_block_till_done()
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None and state.state == STATE_OFF
+    latest = marsrelay.latest_commit()[:7]
+    assert state.attributes["installed_version"] == f"2026.10.1 (marsrelay {latest})"
+
+    form = await _pickers(hass, entry)
+    schema = form["data_schema"]
+    assert schema is not None
+    (key,) = schema.schema
+    assert not (key.description or {}).get("suggested_value")
+
+
 async def test_adding_a_sensor_to_an_existing_entry_updates_firmware_without_a_poll(
     hass: HomeAssistant, builder: FakeDeviceBuilder
 ) -> None:

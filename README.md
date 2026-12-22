@@ -95,6 +95,8 @@ Choose **Installed Git Sensors** to edit the selections from [setup](#4-installe
 
 Leave a picker blank to clear its selection and use the Installed Record again. Missing or disabled sensors appear blank. If no pickers are available, **Clear sensor selections** lets you remove all saved choices after confirmation.
 
+Choose a sensor again under **Configure** after switching repositories or branches. A branch named `v1.2` still needs a commit hash. The selection survives Version Tag upgrades, including the first tag an Install writes for an Unset Ref. When an Unset Ref starts following Releases or Version Tags, the same sensor must start reporting a version.
+
 Choose **Install, polling and release notes** for the settings below. These open directly when there are no sensors to choose or clear.
 
 | Option | Default | What it does |

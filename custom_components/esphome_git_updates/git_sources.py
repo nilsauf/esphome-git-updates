@@ -118,13 +118,26 @@ class GitSource:
 
     @property
     def sensor_key(self) -> str:
-        """A selection follows the repository across Version Tag writes (ADR-0008).
+        """Identify the exact ref until the remote distinguishes tags from branches.
 
-        Include a Floating Ref so changing branches drops the association.
         Keep the URL, which may contain credentials, out of the entry's options.
         """
-        ref = self.ref if self.kind is RefKind.FLOATING else ""
-        return hashlib.sha256(f"{self.url}\0{ref}".encode()).hexdigest()
+        return hashlib.sha256(f"{self.url}\0{self.ref or ''}".encode()).hexdigest()
+
+    def sensor_keys(self, versions: bool | None) -> tuple[str, ...]:
+        """Selection keys in preference order, with the key for new choices first.
+
+        A confirmed Tag Ref carries a choice across versions. On first discovery
+        that choice may still belong to the exact ref picked in setup, or to the
+        Unset Ref that gained its first tag. A branch only matches its own ref.
+        """
+        if self.kind is not RefKind.TAG or versions is False:
+            return (self.sensor_key,)
+        tags = hashlib.sha256(self.url.encode()).hexdigest()
+        unset = hashlib.sha256(f"{self.url}\0".encode()).hexdigest()
+        if versions is None:
+            return self.sensor_key, tags, unset
+        return tags, self.sensor_key, unset
 
 
 class OtaStatus(Enum):
