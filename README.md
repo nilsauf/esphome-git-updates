@@ -334,6 +334,8 @@ Out of scope:
 
 ### An Installed Git Sensor has no usable reading
 
+If the log names a Git Source whose sensor still shows a valid reading, check that the sensor is enabled and belongs to the Linked Device. Firmware resumes using it as soon as both conditions hold. Renaming a sensor preserves the selection. If you replace it, choose the new sensor under **Configure** even if it has the same entity ID.
+
 For a branch or moving tag such as `stable`, check that the sensor state contains only a commit hash of 7–40 hexadecimal characters, such as `a1b2c3d`. Every digit must match the start of the Latest Commit for Firmware to consider it current. Surrounding whitespace and sensor attributes are ignored. Mixed values such as `v1.4.0-3-ga1b2c3d` are invalid.
 
 A missing, unavailable, unknown or invalid reading logs one warning for that Git Source until a valid reading arrives. Meanwhile Firmware uses the Installed Record. Before the first successful Install, the estimated Installed Commit is the Latest Commit seen at first discovery, which can hide an update after a manual flash.
