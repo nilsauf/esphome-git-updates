@@ -3,6 +3,8 @@ installed record: no Home Assistant, no Device Builder, no git."""
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from custom_components.esphome_git_updates.following import (
@@ -96,6 +98,8 @@ class InMemoryGitHub:
         self.compare_failing = False
         # Raised by the next compare, as an unexpected error would be.
         self.compare_raises: Exception | None = None
+        # Pause the next comparison while a new reading or poll arrives.
+        self.pause_next: tuple[asyncio.Event, asyncio.Event] | None = None
 
     def release(self, url: str, tag: str) -> Release:
         release = Release(tag, f"Release {tag}", "", f"{url}/releases/{tag}", False, False)
@@ -124,7 +128,13 @@ class InMemoryGitHub:
             raise raised
         if self.compare_failing:
             raise GitHubError("GitHub cannot be reached")
-        return self.comparisons.get((url, base, head))
+        comparison = self.comparisons.get((url, base, head))
+        if self.pause_next is not None:
+            started, resume = self.pause_next
+            self.pause_next = None
+            started.set()
+            await resume.wait()
+        return comparison
 
 
 class InMemoryTrackedConfig:
@@ -163,6 +173,14 @@ class InMemoryTrackedConfig:
 
     def shown(self) -> tuple[ShownSource, ...]:
         return self.followed.shown()
+
+    async def pause_comparison(self) -> tuple[asyncio.Task[bool], asyncio.Event]:
+        """Start a comparison and pause GitHub's answer until the event is set."""
+        started, resume = asyncio.Event(), asyncio.Event()
+        self.github.pause_next = started, resume
+        comparison = asyncio.create_task(self.followed.async_compare_missing())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        return comparison, resume
 
     async def installed(
         self, commits: dict[str, str] | None = None, tags: dict[str, str] | None = None
@@ -788,6 +806,83 @@ async def test_a_tag_ref_is_compared_between_the_commits_of_its_two_tags() -> No
     assert tracked.shown() == (
         ShownSource("marsrelay", "v1.4.0", "v1.5.0", comparison, versions=True),
     )
+
+
+@pytest.mark.parametrize(
+    ("tags", "base"),
+    [
+        ({"v1.2": "c1", "1.2.0": "c2"}, "c2"),
+        ({"v1.2": "c1"}, "c1"),
+        ({"v1.2": "c1", "V1.2.0.0": "c1"}, "c1"),
+        ({"v1.2": "c1", "V1.2.0.0": "c2"}, None),
+        ({}, None),
+    ],
+)
+async def test_a_reported_version_is_compared_from_its_exact_tag_or_one_unambiguous_commit(
+    tags: dict[str, str],
+    base: str | None,
+) -> None:
+    tracked = InMemoryTrackedConfig()
+    for tag, commit in tags.items():
+        tracked.remote.tag(URL, tag, commit)
+    tracked.remote.tag(URL, "v1.4", "c4")
+    release = tracked.github.release(URL, "v1.4")
+    comparison = tracked.github.comparison(URL, base, "c4") if base else None
+    tracked.readings[GitSource("marsrelay", URL, "v1.4").sensor_key] = "1.2.0"
+
+    await tracked.poll(on_ref("v1.4"))
+
+    assert tracked.followed.changes() == ([SourceChange(URL, URL, base, "c4")] if base else [])
+    assert tracked.shown() == (
+        ShownSource("marsrelay", "1.2.0", "v1.4", comparison, versions=True, releases=(release,)),
+    )
+
+
+@pytest.mark.parametrize("changed", ["sensor", "remote"])
+async def test_a_late_comparison_cannot_replace_the_one_for_the_new_commits(changed: str) -> None:
+    tracked = InMemoryTrackedConfig()
+    key = GitSource("marsrelay", URL, "dev").sensor_key
+    tracked.remote.branch(URL, "dev", "c" * 40)
+    await tracked.poll(on_ref("dev"))
+    tracked.readings[key] = "deadbee"
+    tracked.github.comparison(URL, "deadbee", "c" * 40)
+    earlier, resume = await tracked.pause_comparison()
+
+    if changed == "sensor":
+        base, head = "abcdef01", "c" * 40
+        tracked.readings[key] = base
+        comparison = tracked.github.comparison(URL, base, head)
+        assert await tracked.followed.async_compare_missing()
+    else:
+        base, head = "deadbee", "d" * 40
+        tracked.remote.branch(URL, "dev", head)
+        comparison = tracked.github.comparison(URL, base, head)
+        await tracked.poll()
+
+    resume.set()
+    assert not await earlier
+    assert tracked.shown() == (ShownSource("marsrelay", base, head, comparison),)
+
+
+async def test_a_late_comparison_cannot_revive_a_change_that_went_away() -> None:
+    tracked = InMemoryTrackedConfig()
+    key = GitSource("marsrelay", URL, "dev").sensor_key
+    latest = "c" * 40
+    tracked.remote.branch(URL, "dev", latest)
+    await tracked.poll(on_ref("dev"))
+    tracked.readings[key] = "deadbee"
+    comparison = tracked.github.comparison(URL, "deadbee", latest)
+    earlier, resume = await tracked.pause_comparison()
+
+    tracked.readings[key] = latest[:7]
+    assert tracked.shown() == (ShownSource("marsrelay", latest, latest),)
+    tracked.readings[key] = "deadbee"
+    resume.set()
+
+    assert not await earlier
+    assert tracked.shown() == (ShownSource("marsrelay", "deadbee", latest),)
+    assert await tracked.followed.async_compare_missing()
+    assert tracked.shown() == (ShownSource("marsrelay", "deadbee", latest, comparison),)
 
 
 async def test_a_change_is_compared_once_while_its_commits_stay_the_same() -> None:

@@ -82,10 +82,19 @@ class GitHub(Protocol):
 
 @dataclass(frozen=True)
 class _InstalledTag:
-    """Only a live reading can establish a downgrade (ADR-0008)."""
+    """The Installed Tag and whether a sensor reports it (ADR-0008)."""
 
     value: str
     reported: bool
+
+    def commit(self, tags: Mapping[str, str]) -> str | None:
+        """A sensor may spell the version differently from its remote tag."""
+        exact = tags.get(self.value)
+        if exact is not None or not self.reported:
+            return exact
+        version = Version.key(self.value)
+        matches = {commit for tag, commit in tags.items() if Version.key(tag) == version}
+        return matches.pop() if len(matches) == 1 else None
 
 
 class InstalledVersions:
@@ -217,32 +226,28 @@ class _VersionFollowingSource:
 
     def shown(self, installed: InstalledVersions, comparisons: _ComparisonCache) -> ShownSource:
         tag, offered = self._installed_and_offered(installed)
-        offered_commit = self.version_tags.get(offered)
-        comparison = (
-            None
-            if offered_commit is None
-            else comparisons.get(self.key, self.version_tags.get(tag), offered_commit)
-        )
         return ShownSource(
             self.source.name,
-            tag,
+            tag.value,
             offered,
-            comparison,
+            comparisons.get(
+                self.key, tag.commit(self.version_tags), self.version_tags.get(offered)
+            ),
             versions=True,
-            releases=self._releases_between(tag, offered),
+            releases=self._releases_between(tag.value, offered),
         )
 
     def change(self, installed: InstalledVersions) -> SourceChange | None:
         tag, offered = self._installed_and_offered(installed)
-        return _change(self, self.version_tags.get(tag), self.version_tags.get(offered))
+        return _change(self, tag.commit(self.version_tags), self.version_tags.get(offered))
 
     def recorded_commits(self) -> Mapping[str, str]:
         return {}
 
-    def _installed_and_offered(self, installed: InstalledVersions) -> tuple[str, str]:
+    def _installed_and_offered(self, installed: InstalledVersions) -> tuple[_InstalledTag, str]:
         """The Installed Tag and the one offered, with a live reading taking precedence."""
-        tag = installed.installed_tag(self.source).value
-        return tag, self.offered(tag)
+        tag = installed.installed_tag(self.source)
+        return tag, self.offered(tag.value)
 
     def plan_tag(self, installed: _InstalledTag) -> tuple[str | None, tuple[RefLocation, ...]]:
         """The tag to record and where it needs writing (ADR-0007, ADR-0008)."""
@@ -399,12 +404,12 @@ class Snapshot:
         )
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Compared:
-    """GitHub's comparison of a change."""
+    """One change, kept only while its two commits stay the same."""
 
     change: SourceChange
-    comparison: Comparison
+    comparison: Comparison | None = None
 
 
 class _ComparisonCache:
@@ -413,7 +418,7 @@ class _ComparisonCache:
     def __init__(self) -> None:
         self._compared: dict[str, _Compared] = {}
 
-    def get(self, key: str, installed: str | None, latest: str) -> Comparison | None:
+    def get(self, key: str, installed: str | None, latest: str | None) -> Comparison | None:
         """The commits from *installed* to *latest* of the Source with *key*, if GitHub
         listed them."""
         compared = self._compared.get(key)
@@ -421,26 +426,20 @@ class _ComparisonCache:
             return None
         change = compared.change
         if change.installed != installed or change.latest != latest:
+            del self._compared[key]
             return None
         return compared.comparison
 
-    def missing(self, changes: Iterable[SourceChange]) -> list[SourceChange]:
-        """Those of *changes* without a comparison."""
-        return [change for change in changes if not self._has(change)]
-
-    def keep_only(
-        self, changes: Iterable[SourceChange], arrived: Iterable[tuple[SourceChange, Comparison]]
-    ) -> None:
-        """Keep the comparisons of *changes* only, with those *arrived* added."""
-        self._compared = {
-            change.key: self._compared[change.key] for change in changes if self._has(change)
-        }
-        self._compared.update(
-            (change.key, _Compared(change, comparison)) for change, comparison in arrived
-        )
-
-    def _has(self, change: SourceChange) -> bool:
-        return self.get(change.key, change.installed, change.latest) is not None
+    def track(self, changes: Iterable[SourceChange]) -> dict[SourceChange, _Compared]:
+        """Retain pending and completed comparisons only for unchanged Sources."""
+        current = {}
+        for change in changes:
+            previous = self._compared.get(change.key)
+            current[change] = (
+                previous if previous and previous.change == change else _Compared(change)
+            )
+        self._compared = {change.key: entry for change, entry in current.items()}
+        return current
 
 
 # The key GitHub's compare failures are warned about under: one for the Tracked Config.
@@ -544,8 +543,11 @@ class FollowedSources:
         """Ask GitHub to compare each change still without a comparison; return whether
         any arrived. Only the comparisons of the changes are kept, so a change is
         compared once, and one that failed is asked for again next time."""
-        changes = self.changes()
-        wanted = self._comparisons.missing(changes)
+        wanted = {
+            change: entry
+            for change, entry in self._current_changes().items()
+            if entry.comparison is None
+        }
         results = await asyncio.gather(
             *(
                 self._github.compare(change.url, change.installed, change.latest)
@@ -554,25 +556,30 @@ class FollowedSources:
             return_exceptions=True,
         )
         failure: GitHubError | None = None
-        arrived: list[tuple[SourceChange, Comparison]] = []
+        arrived = False
+        current = self._current_changes()
         for change, result in zip(wanted, results, strict=True):
+            # A change can disappear and return while GitHub is answering.
+            entry = wanted[change]
+            if current.get(change) is not entry or entry.comparison is not None:
+                continue
             if isinstance(result, GitHubError):
                 failure = failure or result
             elif isinstance(result, BaseException):
                 raise result
             elif result is not None:
-                arrived.append((change, result))
+                entry.comparison = result
+                arrived = True
         if failure is not None:
             self._compare_outages.failed(
                 _COMPARE,
                 "release notes show only commit changes while GitHub cannot be asked: %s",
                 failure,
             )
-        elif any(result is not None for result in results):
+        elif arrived:
             # None is the adapter's answer for a url not on GitHub: GitHub was not asked.
             self._compare_outages.recovered(_COMPARE, "GitHub answers again")
-        self._comparisons.keep_only(changes, arrived)
-        return bool(arrived)
+        return arrived
 
     def shown(self) -> tuple[ShownSource, ...]:
         """Each Followed Source, installed against latest, as the entity shows it, with
@@ -584,11 +591,14 @@ class FollowedSources:
 
     def changes(self) -> list[SourceChange]:
         """The Followed Sources with an update whose two commits are known."""
-        return [
+        return list(self._current_changes())
+
+    def _current_changes(self) -> dict[SourceChange, _Compared]:
+        return self._comparisons.track(
             change
             for followed in self._last.followed.values()
             if (change := followed.change(self._installed))
-        ]
+        )
 
     async def _poll(self, discovery: Discovery, files: Mapping[str, str]) -> Snapshot:
         previous = self._last.followed
