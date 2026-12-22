@@ -160,6 +160,9 @@
     "install_refused_missing_ota_and_refresh_policy": {
       "message": "Installation von {title} verweigert: Sein YAML hat keine `ota:`-Plattform {platforms}, daher kann es nicht drahtlos aktualisiert werden; flashe es einmal über USB mit aktiviertem OTA; außerdem fehlt den Git-Quellen {sources} `refresh: always`, daher baut ESPHome möglicherweise einen veralteten zwischengespeicherten Klon. Siehe Reparaturen"
     },
+    "install_refused_downgrade": {
+      "message": "Installation von {title} verweigert. Das Gerät meldet {source} {reported}. Die geplante Installation würde diese Git-Quelle auf {planned} zurückstufen. Prüfe die Referenz im YAML"
+    },
     "install_interrupted": {
       "message": "Installation von {title} wurde unterbrochen; sie wird fortgesetzt, sobald die Integration eingerichtet wird"
     },

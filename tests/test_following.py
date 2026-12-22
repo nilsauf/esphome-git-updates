@@ -294,6 +294,150 @@ async def test_a_pinned_ref_is_not_followed() -> None:
     assert tracked.shown() == ()
 
 
+async def test_a_sensor_behind_the_yaml_offers_the_release_without_a_rewrite() -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.tag(URL, "v1.2", "c1")
+    tracked.remote.tag(URL, "v1.4", "c2")
+    release = tracked.github.release(URL, "v1.4")
+    tracked.readings[GitSource("marsrelay", URL, "v1.4").sensor_key] = "  v1.2\n"
+
+    snapshot = await tracked.poll(on_ref("v1.4"))
+
+    assert tracked.shown() == (versions("v1.2", "v1.4", release),)
+    assert tracked.followed.changes() == [SourceChange(URL, URL, "c1", "c2")]
+    assert plan(snapshot) == InstallPlan({}, "OTA", False, tags={URL: "v1.4"})
+
+
+@pytest.mark.parametrize("reading", ["1.4", "1.4.0", "v1.4.0", "V1.4.0.0"])
+async def test_equivalent_sensor_versions_build_the_yaml_spelling_without_an_update(
+    reading: str,
+) -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.tag(URL, "v1.4", "c1")
+    tracked.github.release(URL, "v1.4")
+    tracked.readings[GitSource("marsrelay", URL, "v1.4").sensor_key] = reading
+
+    snapshot = await tracked.poll(on_ref("v1.4"))
+
+    assert tracked.shown() == (versions(reading, reading),)
+    assert tracked.followed.changes() == []
+    assert plan(snapshot) == InstallPlan({}, "OTA", False, tags={URL: "v1.4"})
+
+
+@pytest.mark.parametrize("reading", ["V1", "v1.9", "1.9.9.9"])
+async def test_a_sensor_behind_the_latest_version_tag_plans_only_the_remote_tag(
+    reading: str,
+) -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.tag(URL, "v1.0", "c1")
+    tracked.remote.tag(URL, "v1.10", "c2")
+    tracked.readings[GitSource("marsrelay", URL, "v1.0").sensor_key] = reading
+
+    snapshot = await tracked.poll(on_ref("v1.0"))
+
+    assert tracked.shown() == (versions(reading, "v1.10"),)
+    assert plan(snapshot) == InstallPlan(
+        {},
+        "OTA",
+        False,
+        tags={URL: "v1.10"},
+        rewrites=(YamlRewrite(CONFIGURATION, on_ref("v1.10"), on_ref("v1.0")),),
+    )
+
+
+async def test_an_outage_restores_the_installed_tag_and_warns_once_until_recovery(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tracked = InMemoryTrackedConfig()
+    key = GitSource("marsrelay", URL, "v1.4").sensor_key
+    tracked.remote.tag(URL, "v1.4", "c2")
+    release = tracked.github.release(URL, "v1.4")
+    tracked.readings[key] = "unavailable"
+    snapshot = await tracked.poll(on_ref("v1.4"))
+
+    for bad in ("", "unknown", "v1.4.0-3-ga1b2c3d", "deadbee", "-1", "v1.4.0.0.0"):
+        tracked.readings[key] = bad
+        assert tracked.shown() == (versions("v1.4", "v1.4"),)
+        assert plan(snapshot) == InstallPlan({}, "OTA", False, tags={URL: "v1.4"})
+    assert len(_logged(caplog)) == 1
+    assert "Installed Git Sensor for marsrelay" in _logged(caplog)[0][1]
+
+    tracked.readings[key] = "v1.2"
+    assert tracked.shown() == (versions("v1.2", "v1.4", release),)
+    tracked.readings[key] = "unavailable"
+    assert tracked.shown() == (versions("v1.4", "v1.4"),)
+    assert [level for level, _ in _logged(caplog)] == ["WARNING", "INFO", "WARNING"]
+
+
+async def test_a_sensor_ahead_of_the_latest_release_refuses_the_older_yaml_tag() -> None:
+    tracked = InMemoryTrackedConfig()
+    private = URL.replace("github.com", "deploy:password@github.com")
+    tracked.remote.tag(private, "v1.3", "c1")
+    tracked.remote.tag(private, "v1.4", "c2")
+    tracked.github.release(private, "v1.4")
+    snapshot = await tracked.poll(config(source("v1.3", url=private)))
+
+    tracked.readings[GitSource("marsrelay", private, "v1.3").sensor_key] = "v1.5"
+
+    assert tracked.shown() == (versions("v1.5", "v1.5"),)
+    assert tracked.followed.changes() == []
+    assert refusal(snapshot) == Refusal(
+        "install_refused_downgrade",
+        {"source": "marsrelay", "reported": "v1.5", "planned": "v1.3"},
+    )
+
+
+@pytest.mark.parametrize("reading", [None, "unavailable", "v1.5.0-3-ga1b2c3d"])
+async def test_the_record_alone_cannot_refuse_a_downgrade(reading: str | None) -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.tag(URL, "v1.3", "c1")
+    tracked.remote.tag(URL, "v1.4", "c2")
+    await tracked.installed(tags={URL: "v1.5"})
+    if reading is not None:
+        tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = reading
+
+    snapshot = await tracked.poll(on_ref("v1.3"))
+
+    assert tracked.shown() == (versions("v1.5", "v1.5"),)
+    assert plan(snapshot) == InstallPlan({}, "OTA", False, tags={URL: "v1.3"})
+
+
+async def test_an_unset_ref_without_a_newer_version_has_no_known_build_target() -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.branch(URL, "main", "c9")
+    tracked.remote.tag(URL, "v1.4", "c1")
+    tracked.readings[GitSource("marsrelay", URL, None).sensor_key] = "v1.5"
+
+    snapshot = await tracked.poll(on_ref(None))
+
+    assert tracked.shown() == (versions("v1.5", "v1.5"),)
+    assert plan(snapshot) == InstallPlan({}, "OTA", False)
+
+
+async def test_a_numeric_commit_on_a_version_shaped_branch_cannot_refuse_an_install() -> None:
+    tracked = InMemoryTrackedConfig()
+    latest = "1234567" + "0" * 33
+    tracked.remote.branch(URL, "v1.3", latest)
+    tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = "1234567"
+
+    snapshot = await tracked.poll(on_ref("v1.3"))
+
+    assert plan(snapshot) == InstallPlan({f"{URL}@v1.3": latest}, "OTA", False)
+
+
+async def test_a_first_poll_remote_failure_cannot_hide_a_known_yaml_downgrade() -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.failing.add(URL)
+    tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = "v1.5"
+
+    snapshot = await tracked.poll(on_ref("v1.3"))
+
+    assert refusal(snapshot) == Refusal(
+        "install_refused_downgrade",
+        {"source": "marsrelay", "reported": "v1.5", "planned": "v1.3"},
+    )
+
+
 async def test_a_tag_ref_follows_releases_over_newer_version_tags() -> None:
     tracked = InMemoryTrackedConfig()
     tracked.remote.tag(URL, "v1.0.0", "c1")
