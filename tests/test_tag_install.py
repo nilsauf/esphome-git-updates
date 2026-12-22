@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
@@ -25,14 +25,18 @@ from fake_device_builder import (
     serve,
     server_info,
 )
+from fake_github import GITHUB_URL, FakeGitHub
 from git_repo import GitRepo
 from tracked_config import (
     CONFIGURATION,
     ENTITY_ID,
     OTA,
+    add_sensor,
     install,
+    linked_device,
     notifications,
     press_install,
+    sensor_options,
     set_up,
     tick,
 )
@@ -74,6 +78,49 @@ def _state(hass: HomeAssistant) -> Any:
 def _moved(url: str, old: str, new: str) -> str:
     """The YAML of `_config(url, old)` with only its ref moved to *new*."""
     return _config(url, old).replace(f"ref:  {old}", f"ref:  {new}")
+
+
+@pytest.mark.usefixtures("on_github")
+async def test_firmware_installs_the_release_already_in_yaml_when_the_sensor_is_behind(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    fake_github: FakeGitHub,
+) -> None:
+    marsrelay.tag("v1.2")
+    marsrelay.push()
+    marsrelay.tag("v1.4")
+    fake_github.release("nilsauf/marsrelay", "v1.4")
+    builder.files[CONFIGURATION] = _config(GITHUB_URL, "v1.4")
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, STATE_UNAVAILABLE)
+    await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, GITHUB_URL, "v1.4")
+    )
+    assert _state(hass).state == STATE_OFF
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay v1.4)"
+
+    for equivalent in ("1.4", "1.4.0", "v1.4.0"):
+        hass.states.async_set(sensor.entity_id, equivalent, {"version": "v1.2"})
+        await hass.async_block_till_done()
+        state = _state(hass)
+        assert state.state == STATE_OFF
+        assert state.attributes["installed_version"] == f"2026.10.1 (marsrelay {equivalent})"
+        assert state.attributes["latest_version"] == state.attributes["installed_version"]
+        assert state.attributes.get("release_summary") is None
+
+    hass.states.async_set(sensor.entity_id, "v1.2")
+    await hass.async_block_till_done()
+    state = _state(hass)
+    assert state.state == STATE_ON
+    assert state.attributes["installed_version"] == "2026.10.1 (marsrelay v1.2)"
+    assert state.attributes["latest_version"] == "2026.10.1 (marsrelay v1.4)"
+    assert state.attributes["release_summary"].startswith("marsrelay v1.2 → v1.4")
+
+    await install(hass, builder, "install_clean_success")
+    assert builder.writes == []
+    assert builder.files[CONFIGURATION] == _config(GITHUB_URL, "v1.4")
+    assert builder.finished
 
 
 async def test_install_moves_the_tag_ref_to_the_version_shown_and_records_it(

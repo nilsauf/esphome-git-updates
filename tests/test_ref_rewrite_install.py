@@ -16,10 +16,23 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
-from fake_device_builder import FakeDeviceBuilder, serve, server_info
+from fake_device_builder import FakeDeviceBuilder, install_transcript, serve, server_info
+from fake_github import GITHUB_URL, FakeGitHub
 from git_repo import GitRepo
-from tracked_config import CONFIGURATION, ENTITY_ID, OTA, install, set_up, tick
+from tracked_config import (
+    CONFIGURATION,
+    ENTITY_ID,
+    OTA,
+    add_sensor,
+    install,
+    linked_device,
+    press_install,
+    sensor_options,
+    set_up,
+    tick,
+)
 
 _INCLUDED = "common/marsrelay.yaml"
 _UNTOUCHED = "common/wifi.yaml"
@@ -78,6 +91,57 @@ async def builder(marsrelay: GitRepo, sensors: GitRepo) -> AsyncIterator[FakeDev
         },
     ) as (_, fake):
         yield fake
+
+
+@pytest.mark.usefixtures("on_github")
+async def test_an_esphome_update_refuses_a_git_downgrade_before_any_write_or_job(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    sensors: GitRepo,
+    fake_github: FakeGitHub,
+) -> None:
+    marsrelay.tag("v1.3")
+    marsrelay.tag("v1.4")
+    marsrelay.tag("v1.5")
+    fake_github.release("nilsauf/marsrelay", "v1.4")
+    builder.files[_INCLUDED] = _included(GITHUB_URL, "v1.3")
+    builder.files[CONFIGURATION] = _main(sensors.url, "v2.1")
+    device = linked_device(hass, sw_version="2026.10.0")
+    sensor = add_sensor(hass, device, "v1.5")
+    await set_up(
+        hass,
+        builder,
+        device_id=device.id,
+        options={**sensor_options(sensor, GITHUB_URL, "v1.3"), "clean_build": True},
+    )
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.attributes["release_summary"] == "ESPHome 2026.10.0 → 2026.10.1"
+
+    # A new update for the other Source would also rewrite the main file.
+    sensors.push()
+    sensors.tag("v2.2")
+    before = builder.files.copy()
+    with pytest.raises(HomeAssistantError) as refused:
+        await press_install(hass)
+    assert str(refused.value) == (
+        "Install of host-node refused. The device reports marsrelay v1.5. "
+        "The planned build would downgrade it to v1.3. Check the YAML ref"
+    )
+    assert builder.files == before
+    assert builder.writes == []
+    assert builder.mismatches == []  # The poll transcript accepts no jobs.
+    assert builder.followed == []
+
+    # Fix the YAML and try again before the next poll.
+    builder.files[_INCLUDED] = _included(GITHUB_URL, "v1.5")
+    builder.transcript = install_transcript("install_clean_success", CONFIGURATION, clean={})
+    await press_install(hass)
+    assert builder.mismatches == []
+    assert builder.writes == [CONFIGURATION]
+    assert builder.files[CONFIGURATION] == _main(sensors.url, "v2.2")
+    assert builder.files[_INCLUDED] == _included(GITHUB_URL, "v1.5")
 
 
 async def test_install_rewrites_an_included_file_and_a_single_use_substitution(

@@ -10,8 +10,8 @@ record with what new Sources start from, and forgets removed ones (ADR-0003).
 
 Each poll's `Snapshot` also decides an Install of it: it plans which commits
 and tags to install and which YAML to rewrite, or refuses when its pre-install
-checks fail (no OTA platform, or a Source following its Latest Commit without
-Refresh Policy `always`).
+checks fail (no OTA platform, a Source following its Latest Commit without
+Refresh Policy `always`, or a planned Version Tag below a sensor reading).
 
 It also keeps GitHub's comparison of each changed Source, for release notes:
 compared once while the change's two commits stay the same, asked again after a
@@ -80,6 +80,14 @@ class GitHub(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class _InstalledTag:
+    """Only a live reading can establish a downgrade (ADR-0008)."""
+
+    value: str
+    reported: bool
+
+
 class InstalledVersions:
     """The live Installed Git Sensor readings and the Installed Record (ADR-0008)."""
 
@@ -99,6 +107,11 @@ class InstalledVersions:
             return self.record.installed_commit(source.key)
         commit = reading.lower()
         return latest if latest.lower().startswith(commit) else commit
+
+    def installed_tag(self, source: GitSource) -> _InstalledTag:
+        reported = self.reading(source, is_version_tag)
+        tag = reported or self.record.installed_tag(source.url) or source.ref or ""
+        return _InstalledTag(tag, reported is not None)
 
     def reading(self, source: GitSource, valid: Callable[[str], bool]) -> str | None:
         """A usable Installed Git Sensor reading for what this Source follows."""
@@ -158,13 +171,6 @@ class _CommitFollowingSource:
     def recorded_commits(self) -> Mapping[str, str]:
         """The commits an Install records: the Latest Commit seen (ADR-0003)."""
         return {self.key: self.latest_commit}
-
-    def recorded_tags(self, installed: InstalledVersions) -> Mapping[str, str]:
-        return {}
-
-    def moves(self, installed: InstalledVersions) -> tuple[RefMove, ...]:
-        """A Latest Commit is followed without touching the ref."""
-        return ()
 
 
 @dataclass(frozen=True)
@@ -233,33 +239,23 @@ class _VersionFollowingSource:
     def recorded_commits(self) -> Mapping[str, str]:
         return {}
 
-    def recorded_tags(self, installed: InstalledVersions) -> Mapping[str, str]:
-        """The Installed Tag an Install records: the version it builds (ADR-0007)."""
-        built = self._built(installed)
-        return {self.key: built} if built else {}
-
-    def moves(self, installed: InstalledVersions) -> tuple[RefMove, ...]:
-        """Where the ref moves to the version built, if it differs from the YAML's.
-
-        An Unset Ref gains a ref only when a newer version is offered.
-        """
-        tag, offered = self._installed_and_offered(installed)
-        built = self._built(installed)
-        unset_and_current = self.source.ref is None and offered == tag
-        if built == self.source.ref or unset_and_current:
-            return ()
-        return tuple((location, built) for location in self.source.written_at)
-
     def _installed_and_offered(self, installed: InstalledVersions) -> tuple[str, str]:
-        """The Installed Tag (until seeded, the one the YAML names) and the one offered."""
-        tag = installed.record.installed_tag(self.key) or self.source.ref or ""
+        """The Installed Tag and the one offered, with a live reading taking precedence."""
+        tag = installed.installed_tag(self.source).value
         return tag, self.offered(tag)
 
-    def _built(self, installed: InstalledVersions) -> str:
-        """The version an Install pressed now builds: the one offered, if any, else the
-        one the YAML names, even if changed by hand."""
-        tag, offered = self._installed_and_offered(installed)
-        return offered if offered != tag else (self.source.ref or tag)
+    def plan_tag(self, installed: _InstalledTag) -> tuple[str | None, tuple[RefLocation, ...]]:
+        """The tag to record and where it needs writing (ADR-0007, ADR-0008)."""
+        offered = self.offered(installed.value)
+        if offered != installed.value and offered != self.source.ref:
+            return offered, self.source.written_at
+        if self.source.ref is not None:
+            return self.source.ref, ()
+        # An Unset Ref left alone builds the default branch. Preserve the old
+        # estimate without ever recording a sensor reading as a build target.
+        if installed.reported:
+            return None, ()
+        return installed.value or None, ()
 
     def _releases_between(self, installed: str, offered: str) -> tuple[Release, ...]:
         """The Releases newer than *installed*, up to *offered*, newest first."""
@@ -286,31 +282,6 @@ def _change(
     if installed is None or latest is None or installed == latest:
         return None
     return SourceChange(followed.key, followed.source.url, installed, latest)
-
-
-def _plan_install(
-    followed: Iterable[_FollowedSource],
-    installed: InstalledVersions,
-    files: Mapping[str, str],
-    port: str,
-    clean_build: bool,
-) -> InstallPlan:
-    """An Install of what *followed* shows: it records the Latest Commits and versions
-    shown (ADR-0003), after moving each ref to the version shown (ADR-0007), each
-    file of *files* (by path, as last read) written once with all its moves."""
-    commits: dict[str, str] = {}
-    tags: dict[str, str] = {}
-    moves: dict[str, list[RefMove]] = {}
-    for each in followed:
-        commits.update(each.recorded_commits())
-        tags.update(each.recorded_tags(installed))
-        for location, tag in each.moves(installed):
-            moves.setdefault(location.file, []).append((location, tag))
-    rewrites = tuple(
-        YamlRewrite(file, rewritten(files[file], edits), files[file])
-        for file, edits in moves.items()
-    )
-    return InstallPlan(commits, port, clean_build, tags=tags, rewrites=rewrites)
 
 
 @dataclass(frozen=True)
@@ -374,18 +345,50 @@ class Snapshot:
     check: PreInstallCheck
     # The Installed Record and sensor readings, read when asked.
     record: InstalledVersions = field(compare=False, repr=False)
+    # All trackable Git Sources, even before a remote first answers.
+    sources: tuple[GitSource, ...] = ()
 
     def install(self, port: str, clean_build: bool) -> InstallPlan | Refusal:
         """An Install as this poll showed it, or why it is refused.
 
-        The Install records the Latest Commits and versions this poll showed
-        (ADR-0003), after moving each ref to the version shown (ADR-0007) in the
-        files as this poll read them; each against the installed record as it is
-        now, so an Install recorded since rewrites nothing.
+        Plan from this poll's files and remotes (ADR-0007), checking every
+        known Version Tag against the current reading (ADR-0008).
         """
         if (refusal := self.check.refusal()) is not None:
             return refusal
-        return _plan_install(self.followed.values(), self.record, self.files, port, clean_build)
+        tags: dict[str, str] = {}
+        moves: dict[str, list[RefMove]] = {}
+        for source in self.sources:
+            # Even a version-shaped branch follows its Latest Commit.
+            if source.kind is RefKind.FLOATING or source.key in self.followed:
+                continue
+            followed = self.followed.get(source.url)
+            if isinstance(followed, _VersionFollowingSource):
+                installed = self.record.installed_tag(source)
+                planned, locations = followed.plan_tag(installed)
+                if planned is None:
+                    continue
+                tags[source.url] = planned
+                for location in locations:
+                    moves.setdefault(location.file, []).append((location, planned))
+            elif source.ref is not None:
+                # The YAML is still a known target if the remote never answered.
+                installed = self.record.installed_tag(source)
+                planned = source.ref
+            else:
+                continue
+            if installed.reported and Version.key(planned) < Version.key(installed.value):
+                return Refusal(
+                    "install_refused_downgrade",
+                    {"source": source.name, "reported": installed.value, "planned": planned},
+                )
+        rewrites = tuple(
+            YamlRewrite(file, rewritten(self.files[file], edits), self.files[file])
+            for file, edits in moves.items()
+        )
+        return InstallPlan(
+            _latest_commits(self.followed.values()), port, clean_build, tags=tags, rewrites=rewrites
+        )
 
 
 @dataclass(frozen=True)
@@ -615,7 +618,11 @@ class FollowedSources:
             ),
         )
         return Snapshot(
-            MappingProxyType(followed), MappingProxyType(dict(files)), check, self._installed
+            MappingProxyType(followed),
+            MappingProxyType(dict(files)),
+            check,
+            self._installed,
+            discovery.sources,
         )
 
     async def _ask_remote(self, source: GitSource) -> _FollowedSource:

@@ -190,7 +190,7 @@ The entity is `on` when any Source differs from what is installed: the ESPHome v
 | Attribute | What it shows |
 | --- | --- |
 | `installed_version` | The Installed ESPHome Version, followed by each tracked Git Source's Installed Commit (shortened) or Installed Tag in parentheses, for example `2026.10.1 (components 1a2b3c4, marsrelay v1.4.0)`. Unknown while any part of it is unknown. A Configuration without tracked Git Sources shows only the ESPHome version. |
-| `latest_version` | The same composite for what an Install would build: the Available ESPHome Version and each Source's Latest Commit or newest Release or Version Tag. |
+| `latest_version` | The Available ESPHome Version and each Git Source's Latest Commit or offered Version Tag. A Source following versions shows its Installed Tag until a strictly newer version is available. |
 | `release_summary` | One `<source> <installed> → <latest>` part per changed Source, joined by `; `, with the commit count for a GitHub Source once GitHub has compared it, for example `components 1a2b3c4 → 5d6e7f8 (3 commits)`. Cut to 255 characters. |
 | `in_progress` | `true` while an Install runs. |
 | `update_percentage` | The Install's progress, 0 to 100, while it runs: compile up to 90 (a Clean Build takes the first 5), upload the rest. |
@@ -200,6 +200,10 @@ Sources are named after their repository, with `@<ref>` added when the same repo
 **Release notes** (the entity's release notes, shown in the update dialog) have a section per changed Source. A Source following GitHub Releases lists each newer Release with its notes; a Source following commits on GitHub lists its new commits with links; other Sources show the installed and latest commit or tag. Release notes need GitHub to answer: while it cannot, they show only the change.
 
 ### Install
+
+Install checks the YAML, the remotes and the current sensor readings again. The YAML and remote determine the build target. If the device reports `v1.2` and both the YAML and latest Release say `v1.4`, Firmware offers `v1.4` and builds it without rewriting the ref.
+
+If a valid reading shows that a planned Version Tag is older than the Installed Tag, the whole Install stops before any file changes or jobs start. This also protects Git Sources when you install an ESPHome update.
 
 The entity supports **Install** (the `update.install` action, without `version` or `backup`) and **Skip**, as every Home Assistant update entity does. An Install:
 
@@ -336,7 +340,15 @@ Out of scope:
 
 For a branch or moving tag such as `stable`, check that the sensor state contains only a commit hash of 7–40 hexadecimal characters, such as `a1b2c3d`. Every digit must match the start of the Latest Commit for Firmware to consider it current. Surrounding whitespace and sensor attributes are ignored. Mixed values such as `v1.4.0-3-ga1b2c3d` are invalid.
 
+For Releases or Version Tags, use one to four non-negative integers separated by dots, optionally prefixed with `v` or `V`. Firmware compares the numbers with missing parts set to zero. For example, `1.4`, `1.4.0` and `v1.4.0` are equal, and `v1.10` is newer than `v1.9`.
+
 A missing, unavailable, unknown or invalid reading logs one warning for that Git Source until a valid reading arrives. Meanwhile Firmware uses the Installed Record. Before the first successful Install, the estimated Installed Commit is the Latest Commit seen at first discovery, which can hide an update after a manual flash.
+
+The initial Installed Tag comes from the YAML or, for an Unset Ref, the first version followed.
+
+### Install would downgrade a Git Source
+
+If the device reports `v1.5`, the latest Release is `v1.4` and your YAML names `v1.3`, Firmware offers no Git update. Install would still build `v1.3`. Check the selected sensor under **Configure**. If the reading is correct, set the named Git Source's ref in the YAML to the installed version or a newer available tag, then retry.
 
 ### Repair issues
 

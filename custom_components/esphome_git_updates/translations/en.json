@@ -160,6 +160,9 @@
     "install_refused_missing_ota_and_refresh_policy": {
       "message": "Install of {title} refused: its YAML has no `ota:` platform {platforms}, so it cannot be updated over the air; flash it once over USB with OTA enabled; and the Git Sources {sources} lack `refresh: always`, so ESPHome may build a stale cached clone. See Repairs"
     },
+    "install_refused_downgrade": {
+      "message": "Install of {title} refused. The device reports {source} {reported}. The planned build would downgrade it to {planned}. Check the YAML ref"
+    },
     "install_interrupted": {
       "message": "Install of {title} was interrupted; it is picked up again when the integration is set up"
     },
