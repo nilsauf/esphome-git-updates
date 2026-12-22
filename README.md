@@ -197,7 +197,9 @@ The entity is `on` when any Source differs from what is installed: the ESPHome v
 
 Sources are named after their repository, with `@<ref>` added when the same repository appears at two refs.
 
-**Release notes** (the entity's release notes, shown in the update dialog) have a section per changed Source. A Source following GitHub Releases lists each newer Release with its notes; a Source following commits on GitHub lists its new commits with links; other Sources show the installed and latest commit or tag. Release notes need GitHub to answer: while it cannot, they show only the change.
+**Release notes** in the update dialog show a section for each changed Source. A GitHub Source lists each newer Release with its notes or, when it has no applicable Releases, links to the new commits if GitHub can compare them. Other Sources show the installed and latest commit or tag.
+
+When an Installed Git Sensor reports a version, Firmware looks for an exact tag name first. If that fails, it can use equivalent tags such as `v1.2` and `1.2.0` only if they point to the same commit. If no tag matches or the matches point to different commits, the notes still show the version change and any applicable Release text. The commit count and list are omitted.
 
 ### Install
 
