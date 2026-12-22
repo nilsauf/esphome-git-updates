@@ -268,7 +268,8 @@ class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
             return self.async_show_menu(step_id="retry", menu_options=["retry", "without_sensors"])
         if not discovery.sources:
             return self._finish_sensors()
-        return await self.async_choose_sensors(self._device_id, discovery.sources)
+        await self.async_prepare_sensors(self._device_id, dict.fromkeys(discovery.sources))
+        return await self.async_step_sensors()
 
     async def async_step_without_sensors(
         self, user_input: dict[str, Any] | None = None
@@ -378,8 +379,8 @@ class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
             return await client.list_configurations()
 
 
-class EsphomeGitUpdatesOptionsFlow(OptionsFlow):
-    """How a Tracked Config is installed and polled, and the GitHub token for release notes."""
+class EsphomeGitUpdatesOptionsFlow(SensorFlow, OptionsFlow):
+    """Installed Git Sensors, Install, polling and release notes for a Tracked Config."""
 
     @property
     def config_entry(self) -> EsphomeGitUpdatesConfigEntry:
@@ -387,17 +388,56 @@ class EsphomeGitUpdatesOptionsFlow(OptionsFlow):
         return super().config_entry
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Offer sensor choices for the Sources of the last successful Git poll."""
+        entry = self.config_entry
+        device_id = entry.data.get(CONF_DEVICE_ID)
+        selections = Options.of(entry.options).installed_git_sensors
+        if device_id and entry.state is ConfigEntryState.LOADED:
+            snapshot = entry.runtime_data.git_coordinator.data
+            if snapshot and snapshot.sources and eligible_sensors(self.hass, device_id):
+                await self.async_prepare_sensors(device_id, snapshot.sensor_formats(), selections)
+                return self.async_show_menu(step_id="init", menu_options=["settings", "sensors"])
+        if selections:
+            return self.async_show_menu(step_id="init", menu_options=["settings", "clear_sensors"])
+        return await self.async_step_settings()
+
+    async def async_step_clear_sensors(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm clearing saved choices when no picker can be shown."""
+        if user_input is not None:
+            return self._finish_sensors()
+        return self.async_show_form(step_id="clear_sensors", data_schema=probatio.Schema({}))
+
+    def _finish_sensors(self, selections: dict[str, str] | None = None) -> ConfigFlowResult:
+        entry = self.config_entry
+        if entry.state is ConfigEntryState.LOADED:
+            entry.runtime_data.git_coordinator.sensors.async_select(selections or {})
+        options = dict(entry.options)
+        if selections:
+            options[CONF_INSTALLED_GIT_SENSORS] = selections
+        else:
+            options.pop(CONF_INSTALLED_GIT_SENSORS, None)
+        return self.async_create_entry(data=options)
+
+    async def async_step_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         """Show the options, filled in with the ones set."""
         if user_input is not None:
             token = user_input.pop(CONF_GITHUB_TOKEN, "").strip()
             options = {
+                **self.config_entry.options,
                 **user_input,
-                **({CONF_GITHUB_TOKEN: token} if token else {}),
                 # The number selector gives a float; the interval is whole minutes.
                 CONF_GIT_POLL_INTERVAL: int(user_input[CONF_GIT_POLL_INTERVAL]),
                 CONF_UPLOAD_ADDRESS: user_input[CONF_UPLOAD_ADDRESS].strip()
                 or DEFAULT_UPLOAD_ADDRESS,
             }
+            if token:
+                options[CONF_GITHUB_TOKEN] = token
+            else:
+                options.pop(CONF_GITHUB_TOKEN, None)
             # Not reloaded: that would interrupt a running Install. Clean Build,
             # the upload address and the GitHub token are read when they are used.
             if self.config_entry.state is ConfigEntryState.LOADED:
@@ -406,7 +446,7 @@ class EsphomeGitUpdatesOptionsFlow(OptionsFlow):
                 )
             return self.async_create_entry(data=options)
         return self.async_show_form(
-            step_id="init",
+            step_id="settings",
             data_schema=self.add_suggested_values_to_schema(
                 OPTIONS_SCHEMA, self.config_entry.options
             ),

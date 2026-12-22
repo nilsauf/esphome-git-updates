@@ -36,8 +36,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: EsphomeGitUpdatesConfigE
     # the ESPHome update. The poller logs why and tries again at its next poll.
     await git_coordinator.async_refresh()
     # Not reloaded on an options change: that would interrupt a running Install.
-    # The options flow applies the Git poll interval to the loaded entry; Clean
-    # Build, the upload address and the GitHub token are read when they are used.
+    # The options flow applies the Git poll interval and Installed Git Sensors
+    # immediately. Other options are read when they are used.
     entry.runtime_data = RuntimeData(coordinator, git_coordinator, record, linked_device, session)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
