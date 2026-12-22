@@ -19,7 +19,17 @@ from custom_components.esphome_git_updates.const import DOMAIN
 from fake_device_builder import FakeDeviceBuilder, serve, server_info
 from fake_github import FakeGitHub
 from git_repo import GitRepo
-from tracked_config import CONFIGURATION, ENTITY_ID, OTA, install, set_up, tick
+from tracked_config import (
+    CONFIGURATION,
+    ENTITY_ID,
+    OTA,
+    add_sensor,
+    install,
+    linked_device,
+    sensor_options,
+    set_up,
+    tick,
+)
 
 REPO = "nilsauf/marsrelay"
 
@@ -97,6 +107,40 @@ async def test_install_inserts_the_ref_after_the_url_and_then_follows_it_as_a_ta
     marsrelay.tag("v1.6.0")
     await tick(hass, freezer, 30.1)
     assert _state(hass).attributes["release_summary"] == "marsrelay v1.5.0 → v1.6.0"
+
+
+@pytest.mark.parametrize("ref", [None, "v1.2"])
+async def test_the_sensor_survives_writing_a_version_tag_and_reloading(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+    ref: str | None,
+) -> None:
+    if ref:
+        builder.files[CONFIGURATION] = _with_ref(marsrelay.url, ref)
+    marsrelay.tag("v1.2")
+    marsrelay.push()
+    marsrelay.tag("v1.4")
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "v1.2")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, ref)
+    )
+    assert _state(hass).attributes["release_summary"] == "marsrelay v1.2 → v1.4"
+
+    await install(hass, builder, "install_clean_success")
+    assert builder.files[CONFIGURATION] == _with_ref(marsrelay.url, "v1.4")
+    await tick(hass, freezer, 30.1)
+    hass.states.async_set(sensor.entity_id, "v1.3")
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["release_summary"] == "marsrelay v1.3 → v1.4"
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert _state(hass).attributes["release_summary"] == "marsrelay v1.3 → v1.4"
+    hass.states.async_set(sensor.entity_id, "v1.4")
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
 
 
 @pytest.fixture

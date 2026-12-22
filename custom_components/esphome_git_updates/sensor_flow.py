@@ -52,12 +52,20 @@ class SensorFlow(ConfigEntryBaseFlow):
             f"{index}. {without_userinfo(source.url)} @ {source.ref or unset}": source
             for index, source in enumerate(sources, 1)
         }
+        # A previously confirmed Tag Ref still has its repository-wide choice
+        # after a restart while the remote is unavailable.
+        self._keys: dict[GitSource, str] = {}
+        for source, versions in sources.items():
+            keys = source.sensor_keys(versions)
+            self._keys[source] = next(
+                (key for key in keys if selections and key in selections), keys[0]
+            )
         registry = er.async_get(self.hass)
         self._picked = {
             label: sensor
             for label, source in self._sources.items()
             if selections
-            and (saved := selections.get(source.sensor_key))
+            and (saved := selections.get(self._keys[source]))
             and (sensor := registry.async_get(saved)) is not None
             and sensor.id == saved
         }
@@ -138,5 +146,5 @@ class SensorFlow(ConfigEntryBaseFlow):
         if any(sensor.id not in eligible for sensor in self._picked.values()):
             return self._sensor_form(sensors, {"base": "ineligible_sensor"})
         return self._finish_sensors(
-            {self._sources[key].sensor_key: sensor.id for key, sensor in self._picked.items()}
+            {self._keys[self._sources[key]]: sensor.id for key, sensor in self._picked.items()}
         )

@@ -16,8 +16,6 @@ from homeassistant.helpers.event import (
     async_track_state_change_event,
 )
 
-from .git_sources import GitSource
-
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -96,9 +94,9 @@ class InstalledGitSensors:
     def _state_changed(self, event: Event[EventStateChangedData]) -> None:
         self._changed()
 
-    def read(self, source: GitSource) -> str | None:
+    def read(self, key: str) -> str | None:
         """None without a selection, an empty state if the sensor cannot be read."""
-        registry_id = self._selections.get(source.sensor_key)
+        registry_id = self._selections.get(key)
         if registry_id is None:
             return None
         sensor = er.async_get(self._hass).async_get(registry_id)

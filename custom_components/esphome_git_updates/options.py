@@ -32,7 +32,7 @@ class Options:
     upload_address: str
     # Used only to ask GitHub for Releases and release notes, at a higher rate limit.
     github_token: str | None
-    # GitSource.sensor_key -> entity registry id, stable across entity renames.
+    # GitSource selection key -> entity registry id, stable across entity renames.
     installed_git_sensors: Mapping[str, str]
 
     @classmethod
