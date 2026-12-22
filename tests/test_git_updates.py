@@ -114,6 +114,15 @@ async def test_firmware_shows_a_mismatch_beyond_the_first_seven_digits(
     assert state.attributes["release_summary"] == f"marsrelay {reported} → {latest[:10]}"
 
 
+def _private_repository(monkeypatch: pytest.MonkeyPatch, local_url: str) -> str:
+    """Redirect a private repository URL to a local test remote."""
+    private = "https://deploy:password@git.example/team/private.git?token=secret"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{local_url}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", private)
+    return private
+
+
 async def test_a_sensor_outage_restores_the_seed_and_warns_once_until_recovery(
     hass: HomeAssistant,
     hass_client: ClientSessionGenerator,
@@ -123,10 +132,7 @@ async def test_a_sensor_outage_restores_the_seed_and_warns_once_until_recovery(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    private = "https://deploy:password@git.example/team/private.git?token=secret"
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{marsrelay.url}.insteadOf")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", private)
+    private = _private_repository(monkeypatch, marsrelay.url)
     builder.files[CONFIGURATION] = _config_at(private, "main")
     device = linked_device(hass)
     sensor = add_sensor(hass, device, None)
@@ -449,14 +455,12 @@ async def test_discovery_and_remote_warnings_omit_repository_credentials(
     caplog: pytest.LogCaptureFixture,
     tmp_path: Path,
 ) -> None:
-    private = "https://deploy:password@git.example/team/private.git?token=secret"
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{(tmp_path / 'gone').as_uri()}.insteadOf")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", private)
+    private = _private_repository(monkeypatch, (tmp_path / "gone").as_uri())
     builder.files[CONFIGURATION] = f"""
 external_components:
   - source: {{type: git, url: '{private}'}}
   - source: {{type: git, url: '{private}', ref: !secret private_ref}}
+  - source: {{type: git, url: {{password: deploy}}}}
 """
     await set_up(hass, builder)
 
@@ -464,6 +468,7 @@ external_components:
         record.getMessage() for record in caplog.records if record.levelname == "WARNING"
     )
     assert "flow-style" in warnings and "!secret private_ref" in warnings
+    assert "missing or invalid URL" in warnings
     assert "cannot ask the remote" in warnings and "private.git" in warnings
     assert all(secret not in warnings for secret in ("deploy", "password", "token=secret"))
 

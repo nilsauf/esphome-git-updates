@@ -214,7 +214,7 @@
     "unset_ref": "Ref nicht gesetzt",
     "commit": "Commit-Hash (7–40 Hexadezimalzeichen)",
     "version": "Versions-Tag (zum Beispiel v1.4 oder 1.4.0)",
-    "either": "Commit oder Version, abhängig vom Repository",
+    "either": "Commit oder Version, abhängig vom Repository. Verwende einen Commit-Hash (7–40 Hexadezimalzeichen) oder ein Versions-Tag (zum Beispiel v1.4).",
     "no_reading": "Kein Messwert",
     "fallback": "Unbrauchbarer Sensorwert. Bis ein gültiger Wert vorliegt, gelten die gespeicherten Installationsdaten."
   }

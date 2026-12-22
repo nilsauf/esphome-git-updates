@@ -83,6 +83,38 @@ def _moved(url: str, old: str, new: str) -> str:
     return _config(url, old).replace(f"ref:  {old}", f"ref:  {new}")
 
 
+@pytest.mark.parametrize("changed", [False, True])
+async def test_an_outage_keeps_the_downgrade_guard_only_for_the_confirmed_tag(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+    changed: bool,
+) -> None:
+    device = linked_device(hass, sw_version="2026.9.0")
+    sensor = add_sensor(hass, device, "v2.0")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, "v1.4.0")
+    )
+    # The last confirmed tag in the YAML can differ from the Installed Tag.
+    builder.files[CONFIGURATION] = _config(marsrelay.url, "v1.5.0")
+    await tick(hass, freezer, 30.1)
+
+    if changed:
+        marsrelay.push("v1.6.0")
+        builder.files[CONFIGURATION] = _config(marsrelay.url, "v1.6.0") + "    refresh: always\n"
+    marsrelay.path.rename(marsrelay.path.with_name("offline"))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+
+    if changed:
+        await install(hass, builder, "install_clean_success")
+        assert builder.writes == []
+    else:
+        with pytest.raises(HomeAssistantError) as error:
+            await press_install(hass)
+        assert error.value.translation_key == "install_refused_downgrade"
+
+
 @pytest.mark.usefixtures("on_github")
 async def test_firmware_installs_the_release_already_in_yaml_when_the_sensor_is_behind(
     hass: HomeAssistant,

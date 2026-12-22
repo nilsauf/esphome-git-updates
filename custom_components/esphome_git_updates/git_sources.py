@@ -54,6 +54,21 @@ class RefKind(Enum):
     UNSET = "unset"
 
 
+class SensorFormat(Enum):
+    """What a Git Source's Installed Git Sensor can report (ADR-0008)."""
+
+    COMMIT = "commit"
+    VERSION = "version"
+    EITHER = "either"
+
+    def accepts(self, value: str) -> bool:
+        if self is SensorFormat.COMMIT:
+            return is_commit_hash(value)
+        if self is SensorFormat.VERSION:
+            return is_version_tag(value)
+        return is_commit_hash(value) or is_version_tag(value)
+
+
 @dataclass(frozen=True)
 class RefLocation:
     """Where a Git Source's ref is written: a span of one file's text, which an
@@ -124,20 +139,30 @@ class GitSource:
         """
         return hashlib.sha256(f"{self.url}\0{self.ref or ''}".encode()).hexdigest()
 
-    def sensor_keys(self, versions: bool | None) -> tuple[str, ...]:
+    @property
+    def initial_sensor_format(self) -> SensorFormat:
+        """A version-shaped name could be a branch until the remote answers."""
+        if self.kind is RefKind.TAG or (self.kind is RefKind.UNSET and self.written_at):
+            return SensorFormat.EITHER
+        return SensorFormat.COMMIT
+
+    def sensor_keys(self, expected: SensorFormat) -> tuple[str, ...]:
         """Selection keys in preference order, with the key for new choices first.
 
         A confirmed Tag Ref carries a choice across versions. On first discovery
         that choice may still belong to the exact ref picked in setup, or to the
         Unset Ref that gained its first tag. A branch only matches its own ref.
         """
-        if self.kind is not RefKind.TAG or versions is False:
+        if self.kind is not RefKind.TAG or expected is SensorFormat.COMMIT:
             return (self.sensor_key,)
         tags = hashlib.sha256(self.url.encode()).hexdigest()
+        # Remember the exact confirmed tag across restarts. A different ref
+        # can use the repository-wide choice only after Git confirms a tag.
+        confirmed = f"{tags}@{self.ref}"
+        if expected is SensorFormat.EITHER:
+            return self.sensor_key, confirmed
         unset = hashlib.sha256(f"{self.url}\0".encode()).hexdigest()
-        if versions is None:
-            return self.sensor_key, tags, unset
-        return tags, self.sensor_key, unset
+        return confirmed, tags, self.sensor_key, unset
 
 
 class OtaStatus(Enum):
@@ -330,13 +355,17 @@ async def discover_git_sources(configuration: str, read: Reader) -> Discovery:
             untrackable.append(f"{candidate.where} source depends on !secret {secret.name}")
             continue
         source = _parse_source(value)
-        if source is not None and source.ref is None and _in_flow_style(value):
+        if source is None:
+            if isinstance(value, dict) and value.get("type") == "git":
+                untrackable.append(f"{candidate.where} source has a missing or invalid URL")
+            continue
+        if source.ref is None and _in_flow_style(value):
             untrackable.append(
                 f"{candidate.where} source {without_userinfo(source.url)} is a flow-style mapping, where "
                 "no ref can be inserted, so it cannot follow versions; it follows its "
                 "Latest Commit"
             )
-        if source is not None and not _is_pinned_to_a_commit(source):
+        if not _is_pinned_to_a_commit(source):
             parsed.append((candidate, source))
     refs = _refs_by_repository(source for _candidate, source in parsed)
     uses = _variable_uses(config)
@@ -700,7 +729,9 @@ def _parse_source(value: Any) -> GitSource | None:
         )
         return GitSource(repo, f"https://github.com/{owner}/{repo}.git", ref, appended)
     if isinstance(value, dict) and value.get("type") == "git":
-        url = str(value["url"])
+        url = value.get("url")
+        if not isinstance(url, str) or not url.strip():
+            return None
         ref = value.get("ref")
         # A Tag Ref is located later; an empty `ref:` must not get a second one.
         insertion = None if "ref" in value else _url_key(value).ref_insertion
@@ -725,12 +756,12 @@ def _in_flow_style(source: Any) -> bool:
 
 
 def is_commit_hash(value: str) -> bool:
-    """Whether a sensor reports a whole or abbreviated commit hash (ADR-0008)."""
+    """Whether a ref or sensor reading is a whole or abbreviated commit hash."""
     return _COMMIT_SHA.fullmatch(value.lower()) is not None
 
 
 def _is_pinned_to_a_commit(source: GitSource) -> bool:
-    return source.ref is not None and _COMMIT_SHA.fullmatch(source.ref) is not None
+    return source.ref is not None and is_commit_hash(source.ref)
 
 
 def _repo_name(url: str) -> str:

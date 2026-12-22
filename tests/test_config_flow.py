@@ -377,10 +377,44 @@ external_components:
     assert not result["options"]
 
 
+async def test_setup_skips_malformed_git_urls_and_keeps_trackable_siblings(
+    hass: HomeAssistant,
+) -> None:
+    device = _device(hass, "mqtt", "host-node")
+    _entity(hass, device, "reported")
+    result = await _to_sensor_step(
+        hass,
+        device,
+        """
+external_components:
+  - source: {type: git}
+  - source: {type: git, url: ~}
+  - source: {type: git, url: {token: private}}
+  - source: {type: git, url: '  '}
+  - source: github://alice/blink@main
+""",
+    )
+
+    assert result["step_id"] == "sensors"
+    schema = result["data_schema"]
+    assert schema is not None
+    (key,) = schema.schema
+    assert "alice/blink" in str(key)
+
+
 async def test_setup_skips_pickers_when_no_source_can_be_tracked(hass: HomeAssistant) -> None:
     device = _device(hass, "mqtt", "host-node")
     _entity(hass, device, "reported")
-    files = {"host-node.yaml": "packages:\n  pinned: github://alice/blink@abc1234\n"}
+    files = {
+        "host-node.yaml": """
+packages:
+  pinned: github://alice/blink@abc1234
+  short: github://alice/library@ABCD123
+  full:
+    url: https://git.example/team/driver.git
+    ref: ABCDEF0123456789ABCDEF0123456789ABCDEF01
+"""
+    }
     async with serve(load_fixture("list"), files) as (url, _):
         result = await _pick(hass, await _start(hass, url), "host-node.yaml", device_id=device.id)
 
@@ -530,8 +564,9 @@ async def test_a_replacement_cannot_take_over_between_preview_and_save(
         ("github://alice/blink@main", None, "7–40", True),
         ("github://alice/blink@stable", "v1.0", "7–40", True),
         ("github://alice/blink@stable", " ABCD123 ", "7–40", False),
-        ("github://alice/blink@v1.4", "v1.0-3-gabc1234", "Version Tag", True),
-        ("github://alice/blink@v1.4", " V1.0 ", "Version Tag", False),
+        ("github://alice/blink@v1.4", "v1.0-3-gabc1234", "Commit or version", True),
+        ("github://alice/blink@v1.4", " V1.0 ", "Commit or version", False),
+        ("github://alice/blink@v1.4", "abc1234", "Commit or version", False),
         ("github://alice/blink", "v1.0", "Commit or version", False),
         ("github://alice/blink", "abc1234", "Commit or version", False),
         ("github://alice/blink", "unknown", "Commit or version", True),
