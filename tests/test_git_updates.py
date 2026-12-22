@@ -6,23 +6,36 @@ from a files map; each Git Source's remote is a real repository on disk.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
+from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
+from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.esphome_git_updates.connection import protocol_issue_id
 from custom_components.esphome_git_updates.const import DOMAIN
 from fake_device_builder import FakeDeviceBuilder, serve, server_info
 from git_repo import GitRepo
 from stored_record import stored_record
-from tracked_config import CONFIGURATION, ENTITY_ID, OTA, install, set_up, tick
+from tracked_config import (
+    CONFIGURATION,
+    ENTITY_ID,
+    OTA,
+    add_sensor,
+    install,
+    linked_device,
+    sensor_options,
+    set_up,
+    tick,
+)
 
 
 def _config(*sources: str) -> str:
@@ -47,6 +60,114 @@ def _state(hass: HomeAssistant) -> Any:
     state = hass.states.get(ENTITY_ID)
     assert state is not None
     return state
+
+
+async def test_firmware_tracks_the_reported_commit_for_the_selected_source_only(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    tmp_path: Path,
+) -> None:
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, " deadbee ")
+    sensors = GitRepo(tmp_path / "sensors")
+    builder.files[CONFIGURATION] = _config(marsrelay.url, sensors.url)
+    await set_up(hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url))
+
+    latest = marsrelay.latest_commit()[:7]
+    other = sensors.latest_commit()[:7]
+    state = _state(hass)
+    assert state.state == STATE_ON
+    assert (
+        state.attributes["installed_version"] == f"2026.10.1 (marsrelay deadbee, sensors {other})"
+    )
+    assert state.attributes["latest_version"] == f"2026.10.1 (marsrelay {latest}, sensors {other})"
+    assert state.attributes["release_summary"] == f"marsrelay deadbee → {latest}"
+
+    # A new reading takes effect before the next poll can see the other push.
+    sensors.push()
+    hass.states.async_set(sensor.entity_id, latest, {"commit": "deadbee"})
+    await hass.async_block_till_done()
+    state = _state(hass)
+    assert state.state == STATE_OFF
+    assert (
+        state.attributes["installed_version"] == f"2026.10.1 (marsrelay {latest}, sensors {other})"
+    )
+    assert state.attributes["latest_version"] == state.attributes["installed_version"]
+    assert state.attributes["release_summary"] is None
+
+
+async def test_firmware_shows_a_mismatch_beyond_the_first_seven_digits(
+    hass: HomeAssistant, builder: FakeDeviceBuilder, marsrelay: GitRepo
+) -> None:
+    device = linked_device(hass, domain="mqtt")
+    latest = marsrelay.latest_commit()
+    reported = latest[:9] + ("1" if latest[9] == "0" else "0")
+    sensor = add_sensor(hass, device, reported)
+    await set_up(hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url))
+
+    state = _state(hass)
+    assert state.state == STATE_ON
+    assert state.attributes["installed_version"] == f"2026.10.1 (marsrelay {reported})"
+    assert state.attributes["latest_version"] == f"2026.10.1 (marsrelay {latest[:10]})"
+    assert state.attributes["release_summary"] == f"marsrelay {reported} → {latest[:10]}"
+
+
+async def test_a_sensor_outage_restores_the_seed_and_warns_once_until_recovery(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    private = "https://deploy:password@git.example/team/private.git?token=secret"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{marsrelay.url}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", private)
+    builder.files[CONFIGURATION] = _config_at(private, "main")
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, None)
+
+    def warnings() -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelname == "WARNING" and "Installed Git Sensor" in record.getMessage()
+        ]
+
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, private, "main")
+    )
+    assert _state(hass).state == STATE_OFF
+    assert len(warnings()) == 1
+    assert "private" in warnings()[0] and "host-node" in warnings()[0]
+    diagnostics = await get_diagnostics_for_config_entry(hass, hass_client, entry)
+    for secret in ("deploy", "password", "token=secret"):
+        assert secret not in warnings()[0] and secret not in json.dumps(diagnostics)
+
+    for invalid in (STATE_UNKNOWN, STATE_UNAVAILABLE, "v1.2", ""):
+        hass.states.async_set(sensor.entity_id, invalid, {"commit": "deadbee"})
+        await hass.async_block_till_done()
+        assert _state(hass).state == STATE_OFF
+    await tick(hass, freezer, 30.1)
+    assert len(warnings()) == 1
+
+    hass.states.async_set(sensor.entity_id, "deadbee")
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_ON
+    hass.states.async_remove(sensor.entity_id)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+    assert len(warnings()) == 2
+
+    hass.states.async_set(sensor.entity_id, "deadbee")
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.states.async_set(sensor.entity_id, STATE_UNKNOWN)
+    await hass.async_block_till_done()
+    assert len(warnings()) == 2
 
 
 async def test_a_push_is_offered_as_an_update_at_the_next_30_minute_poll(

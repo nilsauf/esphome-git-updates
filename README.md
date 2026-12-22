@@ -167,7 +167,7 @@ Floating Refs (a branch, or a tag that is not a Version Tag such as `stable`) fo
 
 ## How data is updated
 
-The integration polls; nothing is pushed to it.
+The integration polls the Device Builder and Git remotes. Home Assistant reports changes from the Linked Device as they happen.
 
 - **ESPHome version, every 5 minutes.** The Device Builder is asked for its ESPHome version, the Available ESPHome Version. If the Device Builder cannot be reached, the update entity becomes unavailable until a poll reaches it again. If it cannot be reached when the integration is set up, Home Assistant retries the setup later.
 - **Git Sources, every 30 minutes (the Git poll interval option, in minutes).** The integration reads the Configuration and every file it includes through the Device Builder, finds its Git Sources, and asks each Source's remote for its branches and tags. For a Tag Ref or Unset Ref on GitHub it also asks GitHub for the repository's Releases, and for each changed Source on GitHub it asks GitHub to compare the installed and latest commits, for the release notes. Changing the Git poll interval polls right away and then at the new interval. A failed poll keeps what the last good poll showed and logs why; a remote or GitHub that cannot be asked keeps its last answer. The update entity stays available.
@@ -175,7 +175,9 @@ The integration polls; nothing is pushed to it.
 - **Release notes, when opened.** Opening the release notes asks GitHub again for any comparison still missing.
 - **Install, when pressed.** An Install reads the YAML again and plans from that read (which commits and versions it installs, which Tag Refs it rewrites) before anything is compiled, so it never installs from a stale poll.
 
-The Installed ESPHome Version comes from the Linked Device's reported firmware version, read whenever the device registry changes it, and otherwise from the last successful Install. Installed Commits and Installed Tags are what the integration recorded at the last successful Install (see [ADR-0003](docs/adr/0003-integration-remembers-installed-commits.md)).
+The Installed ESPHome Version comes from the Linked Device's reported firmware version, read whenever the device registry changes it, and otherwise from the last successful Install.
+
+**Firmware** reads each selected Installed Git Sensor at startup and whenever its state changes. A valid reading immediately takes precedence over the Installed Record for that Git Source. Without a usable reading, Firmware uses the last successful Install or an initial estimate (see [ADR-0008](docs/adr/0008-prefer-installed-git-sensors.md)).
 
 ## Supported functionality
 
@@ -329,6 +331,12 @@ Out of scope:
 - **A Tag Ref is rewritten in the YAML on Install.** Installing a newer Version Tag writes it into the YAML through the Device Builder before compiling, wherever the ref is written, including an `!include`d file or a substitution ([ADR-0007](docs/adr/0007-install-rewrites-tag-refs.md)). The first Install of a newer version for an Unset Ref adds a ref. If the file changed since it was read, the Install is refused rather than overwriting your edit.
 
 ## Troubleshooting
+
+### An Installed Git Sensor has no usable reading
+
+For a branch or moving tag such as `stable`, check that the sensor state contains only a commit hash of 7–40 hexadecimal characters, such as `a1b2c3d`. Every digit must match the start of the Latest Commit for Firmware to consider it current. Surrounding whitespace and sensor attributes are ignored. Mixed values such as `v1.4.0-3-ga1b2c3d` are invalid.
+
+A missing, unavailable, unknown or invalid reading logs one warning for that Git Source until a valid reading arrives. Meanwhile Firmware uses the Installed Record. Before the first successful Install, the estimated Installed Commit is the Latest Commit seen at first discovery, which can hide an update after a manual flash.
 
 ### Repair issues
 

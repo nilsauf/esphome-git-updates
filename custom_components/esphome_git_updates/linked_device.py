@@ -4,12 +4,16 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Mapping
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_DEVICE_ID, STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
+
+from .git_sources import GitSource
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -21,6 +25,65 @@ def eligible_sensors(hass: HomeAssistant, device_id: str) -> dict[str, er.Regist
         for entry in er.async_entries_for_device(er.async_get(hass), device_id)
         if entry.domain == "sensor"
     }
+
+
+class InstalledGitSensors:
+    """The sensors selected on this Tracked Config's Linked Device (ADR-0008)."""
+
+    def __init__(
+        self, hass: HomeAssistant, device_id: str | None, changed: Callable[[], None]
+    ) -> None:
+        self._hass = hass
+        self._device_id = device_id
+        self._changed = changed
+        self._selections: Mapping[str, str] = {}
+        self._unsubscribe: Callable[[], None] | None = None
+
+    @callback
+    def async_select(self, selections: Mapping[str, str]) -> None:
+        """Track the chosen sensors and immediately apply their current states."""
+        self.async_close()
+        self._selections = selections
+        registry = er.async_get(self._hass)
+        entities = [
+            sensor.entity_id
+            for registry_id in selections.values()
+            if (sensor := registry.async_get(registry_id)) is not None
+        ]
+        if entities:
+            self._unsubscribe = async_track_state_change_event(
+                self._hass, entities, self._state_changed
+            )
+        self._changed()
+
+    @callback
+    def async_close(self) -> None:
+        """Stop listening when the entry unloads."""
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+
+    @callback
+    def _state_changed(self, event: Event[EventStateChangedData]) -> None:
+        self._changed()
+
+    def read(self, source: GitSource) -> str | None:
+        """None without a selection, an empty state if the sensor cannot be read."""
+        registry_id = self._selections.get(source.sensor_key)
+        if registry_id is None:
+            return None
+        sensor = er.async_get(self._hass).async_get(registry_id)
+        if (
+            sensor is None
+            or sensor.id != registry_id
+            or self._device_id is None
+            or sensor.device_id != self._device_id
+            or sensor.domain != "sensor"
+            or sensor.disabled
+        ):
+            return ""
+        state = self._hass.states.get(sensor.entity_id)
+        return state.state if state else ""
 
 
 class LinkedDevice:

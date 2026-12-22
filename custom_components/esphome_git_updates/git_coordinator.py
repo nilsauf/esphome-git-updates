@@ -6,6 +6,7 @@ import logging
 from collections.abc import Mapping
 from datetime import timedelta
 
+from homeassistant.const import CONF_DEVICE_ID
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -21,6 +22,7 @@ from .git_sources import Discovery, DiscoveryError, Reader, discover_git_sources
 from .github import GitHub
 from .install import InstallPlan
 from .installed_record import InstalledRecord
+from .linked_device import InstalledGitSensors
 from .options import Options
 from .pre_install import PreInstallIssues
 from .versions import ShownSource
@@ -61,13 +63,19 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
         record: InstalledRecord,
         session: DeviceBuilderSession,
     ) -> None:
+        options = Options.of(entry.options)
         super().__init__(
             hass,
             _LOGGER,
             config_entry=entry,
             name=f"{DOMAIN} {entry.title} git sources",
-            update_interval=Options.of(entry.options).git_poll_interval,
+            update_interval=options.git_poll_interval,
         )
+        self.sensors = InstalledGitSensors(
+            hass, entry.data.get(CONF_DEVICE_ID), self.async_update_listeners
+        )
+        self.sensors.async_select(options.installed_git_sensors)
+        entry.async_on_unload(self.sensors.async_close)
         self._session = session
         self._untrackable: tuple[str, ...] = ()
         self._pre_install_issues = PreInstallIssues(hass, entry)
@@ -82,6 +90,7 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
             ),
             record,
             lambda: entry.title,
+            self.sensors.read,
         )
 
     async def _async_update_data(self) -> Snapshot:
