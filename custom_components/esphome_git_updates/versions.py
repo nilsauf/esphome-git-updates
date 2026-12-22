@@ -9,6 +9,7 @@ from .github import Comparison, Release
 
 # Home Assistant drops a longer release_summary.
 _MAX_SUMMARY = 255
+_SHORT_HASH = 7
 
 # An ESPHome version: `<year>.<month>.<patch>`, maybe with a suffix (`b1`, `-dev`).
 _ESPHOME_VERSION = r"\d{4}\.\d{1,2}\.\d+[0-9A-Za-z.+-]*"
@@ -49,7 +50,15 @@ class ShownSource:
 
     def label(self, value: str) -> str:
         """*value* as shown: a Version Tag in full, a commit shortened."""
-        return value if self.versions else _short(value)
+        if self.versions:
+            return value
+        # The combined strings decide whether Firmware offers an update. Show
+        # enough digits to keep different commits distinguishable.
+        digits = _SHORT_HASH
+        if self.installed and self.changed:
+            while self.installed[:digits] == self.latest[:digits]:
+                digits += 1
+        return value[:digits]
 
     @property
     def commit_change(self) -> str:
@@ -158,4 +167,4 @@ def _composite(esphome: str, labels: list[tuple[str, str]]) -> str:
 
 
 def _short(sha: str) -> str:
-    return sha[:7]
+    return sha[:_SHORT_HASH]

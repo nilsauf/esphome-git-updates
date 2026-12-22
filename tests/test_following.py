@@ -135,7 +135,14 @@ class InMemoryTrackedConfig:
         self.remote = InMemoryRemotes()
         self.github = InMemoryGitHub()
         self.record = InstalledRecord(InMemoryStorage(), linked_device=False, title="node")
-        self.followed = FollowedSources(self.remote, self.github, self.record, lambda: "node")
+        self.readings: dict[str, str] = {}
+        self.followed = FollowedSources(
+            self.remote,
+            self.github,
+            self.record,
+            lambda: "node",
+            lambda source: self.readings.get(source.sensor_key),
+        )
         self.yaml = ""
 
     async def poll(self, yaml: str | None = None, *, then: Exception | None = None) -> Snapshot:
@@ -221,6 +228,61 @@ async def test_a_floating_ref_follows_its_latest_commit() -> None:
     await tracked.poll()
 
     assert tracked.shown() == (ShownSource("marsrelay", "c1", "c2"),)
+
+
+async def test_a_sensor_supplies_the_installed_commit_while_the_remote_decides_the_build() -> None:
+    tracked = InMemoryTrackedConfig()
+    latest = "abcdef01" * 5
+    tracked.remote.branch(URL, "dev", latest)
+    tracked.readings[GitSource("marsrelay", URL, "dev").sensor_key] = "  DEADBEE\n"
+
+    snapshot = await tracked.poll(on_ref("dev"))
+
+    assert tracked.shown() == (ShownSource("marsrelay", "deadbee", latest),)
+    assert tracked.followed.changes() == [SourceChange(f"{URL}@dev", URL, "deadbee", latest)]
+    assert plan(snapshot) == InstallPlan({f"{URL}@dev": latest}, "OTA", False)
+
+
+@pytest.mark.parametrize("digits", [7, 8, 40])
+async def test_a_matching_sensor_prefix_means_a_moving_tag_is_current(digits: int) -> None:
+    tracked = InMemoryTrackedConfig()
+    key = GitSource("marsrelay", URL, "stable").sensor_key
+    tracked.remote.tag(URL, "stable", "1" * 40)
+    await tracked.poll(on_ref("stable"))
+    latest = "abcdef01" * 5
+    tracked.remote.tag(URL, "stable", latest)
+    snapshot = await tracked.poll()
+
+    tracked.readings[key] = "abcdef02"
+    assert tracked.shown() == (ShownSource("marsrelay", "abcdef02", latest),)
+    assert plan(snapshot) == InstallPlan({f"{URL}@stable": latest}, "OTA", False)
+
+    tracked.readings[key] = latest[:digits].upper()
+    assert tracked.shown() == (ShownSource("marsrelay", latest, latest),)
+    assert tracked.followed.changes() == []
+
+
+@pytest.mark.parametrize(
+    "invalid", ["abc123", "b" * 41, "  ", "v1.4", "v1.4.0-3-ga1b2c3d", "bad123g", "dead bee"]
+)
+async def test_an_invalid_commit_restores_the_seed_or_last_successful_install(invalid: str) -> None:
+    tracked = InMemoryTrackedConfig()
+    key = GitSource("marsrelay", URL, "dev").sensor_key
+    tracked.readings[key] = "f" * 40
+    tracked.remote.branch(URL, "dev", "1" * 40)
+    await tracked.poll(on_ref("dev"))
+    tracked.remote.branch(URL, "dev", "2" * 40)
+    await tracked.poll()
+    assert tracked.shown() == (ShownSource("marsrelay", "f" * 40, "2" * 40),)
+
+    tracked.readings[key] = invalid
+    assert tracked.shown() == (ShownSource("marsrelay", "1" * 40, "2" * 40),)
+
+    await tracked.installed(commits={f"{URL}@dev": "2" * 40})
+    tracked.readings[key] = "deadbee"
+    assert tracked.shown() == (ShownSource("marsrelay", "deadbee", "2" * 40),)
+    tracked.readings[key] = invalid
+    assert tracked.followed.changes() == []
 
 
 async def test_a_pinned_ref_is_not_followed() -> None:

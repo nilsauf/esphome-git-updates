@@ -39,6 +39,7 @@ from .git_sources import (
     OtaStatus,
     RefKind,
     RefLocation,
+    is_commit_hash,
     rewritten,
     without_userinfo,
 )
@@ -79,12 +80,41 @@ class GitHub(Protocol):
         ...
 
 
-class InstalledVersions(Protocol):
-    """What the integration recorded at the last successful Install (ADR-0003)."""
+class InstalledVersions:
+    """The live Installed Git Sensor readings and the Installed Record (ADR-0008)."""
 
-    def installed_commit(self, source_key: str) -> str | None: ...
+    def __init__(
+        self,
+        record: InstalledRecord,
+        read_sensor: Callable[[GitSource], str | None],
+        outages: _Outages,
+    ) -> None:
+        self.record = record
+        self._read_sensor = read_sensor
+        self._outages = outages
 
-    def installed_tag(self, url: str) -> str | None: ...
+    def installed_commit(self, source: GitSource, latest: str) -> str | None:
+        reading = self.reading(source, is_commit_hash)
+        if reading is None:
+            return self.record.installed_commit(source.key)
+        commit = reading.lower()
+        return latest if latest.lower().startswith(commit) else commit
+
+    def reading(self, source: GitSource, valid: Callable[[str], bool]) -> str | None:
+        """A usable Installed Git Sensor reading for what this Source follows."""
+        state = self._read_sensor(source)
+        value = state.strip() if state is not None else None
+        if value is not None and not valid(value):
+            self._outages.failed(
+                source.sensor_key,
+                "Installed Git Sensor for %s has no usable reading, using the Installed Record",
+                source.name,
+            )
+            return None
+        self._outages.recovered(
+            source.sensor_key, "Installed Git Sensor warning for %s cleared", source.name
+        )
+        return value
 
 
 class SourceChange(NamedTuple):
@@ -113,7 +143,7 @@ class _CommitFollowingSource:
         return self.source.key
 
     def shown(self, installed: InstalledVersions, comparisons: _ComparisonCache) -> ShownSource:
-        commit = installed.installed_commit(self.key)
+        commit = installed.installed_commit(self.source, self.latest_commit)
         return ShownSource(
             self.source.name,
             commit,
@@ -122,7 +152,8 @@ class _CommitFollowingSource:
         )
 
     def change(self, installed: InstalledVersions) -> SourceChange | None:
-        return _change(self, installed.installed_commit(self.key), self.latest_commit)
+        commit = installed.installed_commit(self.source, self.latest_commit)
+        return _change(self, commit, self.latest_commit)
 
     def recorded_commits(self) -> Mapping[str, str]:
         """The commits an Install records: the Latest Commit seen (ADR-0003)."""
@@ -221,7 +252,7 @@ class _VersionFollowingSource:
 
     def _installed_and_offered(self, installed: InstalledVersions) -> tuple[str, str]:
         """The Installed Tag (until seeded, the one the YAML names) and the one offered."""
-        tag = installed.installed_tag(self.key) or self.source.ref or ""
+        tag = installed.record.installed_tag(self.key) or self.source.ref or ""
         return tag, self.offered(tag)
 
     def _built(self, installed: InstalledVersions) -> str:
@@ -341,7 +372,7 @@ class Snapshot:
     files: Mapping[str, str]
     # What the YAML read says about installing over the air.
     check: PreInstallCheck
-    # The installed record, read when asked.
+    # The Installed Record and sensor readings, read when asked.
     record: InstalledVersions = field(compare=False, repr=False)
 
     def install(self, port: str, clean_build: bool) -> InstallPlan | Refusal:
@@ -445,9 +476,11 @@ class FollowedSources:
     A remote that cannot be asked keeps what was last known of it, and GitHub
     that cannot be asked keeps its last answer, so a Source does not flip
     between following Releases and Version Tags (ADR-0007). Each query combines
-    the last poll with the installed record as it is when asked.
+    the last poll with the current sensor readings and Installed Record.
 
     *title* gives the Tracked Config's title as it is when a message is logged.
+    *read_sensor* gives the raw state, an empty string for a missing sensor, or
+    None when no sensor is selected for that Source.
     """
 
     def __init__(
@@ -456,11 +489,14 @@ class FollowedSources:
         github: GitHub,
         record: InstalledRecord,
         title: Callable[[], str],
+        read_sensor: Callable[[GitSource], str | None],
     ) -> None:
         self._remote = remote
         self._github = github
         self._record = record
-        self._last = _nothing_polled(record)
+        self._sensor_outages = _Outages(title)
+        self._installed = InstalledVersions(record, read_sensor, self._sensor_outages)
+        self._last = _nothing_polled(self._installed)
         # Each repository's Releases at GitHub's last answer, by url.
         self._answers: dict[str, tuple[Release, ...]] = {}
         self._comparisons = _ComparisonCache()
@@ -531,7 +567,7 @@ class FollowedSources:
         """Each Followed Source, installed against latest, as the entity shows it, with
         the commits GitHub listed for its change."""
         return tuple(
-            followed.shown(self._record, self._comparisons)
+            followed.shown(self._installed, self._comparisons)
             for followed in self._last.followed.values()
         )
 
@@ -540,7 +576,7 @@ class FollowedSources:
         return [
             change
             for followed in self._last.followed.values()
-            if (change := followed.change(self._record))
+            if (change := followed.change(self._installed))
         ]
 
     async def _poll(self, discovery: Discovery, files: Mapping[str, str]) -> Snapshot:
@@ -563,6 +599,7 @@ class FollowedSources:
             self._remote_outages.recovered(source.key, "%s is reachable again", source.name)
             followed[result.key] = result
         self._remote_outages.keep_only(source.key for source in discovery.sources)
+        self._sensor_outages.keep_only(source.sensor_key for source in discovery.sources)
         followed = await self._with_releases(followed)
         await self._seed(discovery, followed)
         # Only a Source following Latest Commit can be built stale: a Pinned Ref
@@ -578,7 +615,7 @@ class FollowedSources:
             ),
         )
         return Snapshot(
-            MappingProxyType(followed), MappingProxyType(dict(files)), check, self._record
+            MappingProxyType(followed), MappingProxyType(dict(files)), check, self._installed
         )
 
     async def _ask_remote(self, source: GitSource) -> _FollowedSource:
