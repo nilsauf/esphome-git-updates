@@ -49,7 +49,14 @@ def test_the_setup_section_gives_the_default_add_on_slug() -> None:
 
 def test_the_options_section_names_every_option() -> None:
     section = _section("Options")
-    labels = list(STRINGS["options"]["step"]["init"]["data"].values())
+    steps = STRINGS["options"]["step"]
+    labels = [
+        label
+        for step in steps.values()
+        for key in ("data", "menu_options")
+        for label in step.get(key, {}).values()
+    ]
+    labels.extend(steps[key]["title"] for key in ("sensors", "sensor_preview", "clear_sensors"))
     missing = [label for label in labels if f"**{label}**" not in section]
     assert missing == []
 

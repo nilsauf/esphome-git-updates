@@ -91,6 +91,12 @@ Choose **Change selections** to correct a choice or **Save selections** to finis
 
 Open the entry's options with **Configure** on **Settings → Devices & services → ESPHome Git Updates**. Changing an option does not reload the entry, so it never interrupts a running Install.
 
+Choose **Installed Git Sensors** to edit the selections from [setup](#4-installed-git-sensors). The pickers show Git Sources from the last successful Git poll. On **Check sensor readings**, verify the value and format, then choose **Change selections** or **Save selections**. Firmware uses the new readings immediately.
+
+Leave a picker blank to clear its selection and use the Installed Record again. Missing or disabled sensors appear blank. If no pickers are available, **Clear sensor selections** lets you remove all saved choices after confirmation.
+
+Choose **Install, polling and release notes** for the settings below. These open directly when there are no sensors to choose or clear.
+
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Clean Build** | off | Before each compile, delete the build directory, on the Device Builder and on any remote build servers it uses. It does not fetch Git Sources again: that takes `refresh: always` in the YAML (see [`refresh: always`](#refresh-always)). Applies from the next Install. |
