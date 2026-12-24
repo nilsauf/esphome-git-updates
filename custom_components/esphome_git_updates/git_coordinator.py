@@ -6,6 +6,7 @@ import logging
 from collections.abc import Mapping
 from datetime import timedelta
 
+from homeassistant.const import CONF_DEVICE_ID
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -19,10 +20,12 @@ from .following import FollowedSources, Refusal, Snapshot
 from .git_remote import LsRemote
 from .git_sources import Discovery, DiscoveryError, Reader, discover_git_sources
 from .github import GitHub
-from .install import InstallPlan
+from .install import InstallPlan, YamlRewrite
 from .installed_record import InstalledRecord
-from .options import Options
+from .linked_device import InstalledGitSensors
+from .options import CONF_INSTALLED_GIT_SENSORS, Options
 from .pre_install import PreInstallIssues
+from .sensor_selections import SensorSelections
 from .versions import ShownSource
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,13 +64,19 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
         record: InstalledRecord,
         session: DeviceBuilderSession,
     ) -> None:
+        options = Options.of(entry.options)
         super().__init__(
             hass,
             _LOGGER,
             config_entry=entry,
             name=f"{DOMAIN} {entry.title} git sources",
-            update_interval=Options.of(entry.options).git_poll_interval,
+            update_interval=options.git_poll_interval,
         )
+        self._sensors = InstalledGitSensors(
+            hass, entry.data.get(CONF_DEVICE_ID), self.async_update_listeners
+        )
+        self.async_select_sensors(options.installed_git_sensors)
+        entry.async_on_unload(self._sensors.async_close)
         self._session = session
         self._untrackable: tuple[str, ...] = ()
         self._pre_install_issues = PreInstallIssues(hass, entry)
@@ -82,7 +91,14 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
             ),
             record,
             lambda: entry.title,
+            self._sensors.read,
+            self._sensors.confirmed_tag,
         )
+
+    @callback
+    def async_select_sensors(self, selections: Mapping[str, str]) -> None:
+        """Apply the new Installed Git Sensor choices immediately."""
+        self._sensors.async_select(SensorSelections(selections))
 
     async def _async_update_data(self) -> Snapshot:
         return await self._async_poll_now()
@@ -182,7 +198,29 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
         # A poll that fails from here on changes nothing it saw.
         async with self._followed.async_poll(discovery, files) as snapshot:
             self._pre_install_issues.report(snapshot.check)
+        self._remember_tag_sensors(snapshot)
         return snapshot
+
+    async def async_yaml_written(self, written: tuple[YamlRewrite, ...]) -> None:
+        """Keep the sensor choices for the tags written, even if the build fails."""
+        snapshot = await self._followed.async_yaml_written(
+            self.config_entry.data[CONF_CONFIGURATION], written
+        )
+        self._remember_tag_sensors(snapshot)
+        self.async_set_updated_data(snapshot)
+
+    def _remember_tag_sensors(self, snapshot: Snapshot) -> None:
+        """Remember the exact Tag Refs identified by Git or written by an Install."""
+        entry = self.config_entry
+        saved = Options.of(entry.options).installed_git_sensors
+        if not saved:
+            return
+        selections = SensorSelections(saved).after_poll(snapshot.sensor_formats())
+        if selections != saved:
+            self.hass.config_entries.async_update_entry(
+                entry, options={**entry.options, CONF_INSTALLED_GIT_SENSORS: selections}
+            )
+            self.async_select_sensors(selections)
 
     def _log_untrackable(self, untrackable: tuple[str, ...]) -> None:
         if untrackable != self._untrackable:

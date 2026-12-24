@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
+from .git_sources import without_userinfo
+
 # A remote that has not answered by then is taken to be unreachable.
 LS_REMOTE_TIMEOUT = 60
 
@@ -51,7 +53,7 @@ class LsRemote:
         GitRemoteError if the remote has no such ref."""
         found = (await _resolve(url, ref, tags=False)).ref
         if found is None:
-            raise GitRemoteError(f"{url} has no branch or tag {ref}")
+            raise GitRemoteError(f"{without_userinfo(url)} has no branch or tag {ref}")
         return found
 
     async def resolve_ref_and_tags(self, url: str, ref: str | None) -> RemoteTags:
@@ -68,7 +70,7 @@ async def _resolve(url: str, ref: str | None, *, tags: bool) -> RemoteTags:
     if ref is None:
         refs = await _ls_remote(url, "HEAD", *all_tags)
         if "HEAD" not in refs:
-            raise GitRemoteError(f"{url} has no default branch")
+            raise GitRemoteError(f"{without_userinfo(url)} has no default branch")
         found = RemoteRef(RemoteRefKind.BRANCH, refs["HEAD"])
     else:
         branch, tag = _branch_and_tag(ref)
@@ -85,7 +87,7 @@ async def _resolve(url: str, ref: str | None, *, tags: bool) -> RemoteTags:
 def _check_url(url: str) -> None:
     if url.startswith("-"):
         # git would read it as an option, such as --upload-pack=<command>.
-        raise GitRemoteError(f"not a git URL: {url}")
+        raise GitRemoteError("not a git URL: starts with a dash")
 
 
 def _branch_and_tag(ref: str) -> tuple[str, str]:
@@ -134,10 +136,16 @@ async def _ls_remote(url: str, *patterns: str) -> dict[str, str]:
     except TimeoutError as err:
         process.kill()
         await process.wait()
-        raise GitRemoteError(f"git ls-remote {url} timed out") from err
+        raise GitRemoteError(f"git ls-remote {without_userinfo(url)} timed out") from err
     if process.returncode != 0:
-        message = stderr.decode(errors="replace").strip()
-        raise GitRemoteError(f"git ls-remote {url} failed: {message}")
+        # Git may echo credentials in its own error output.
+        address = without_userinfo(url)
+        message = (
+            stderr.decode(errors="replace").strip()
+            if address == url
+            else f"exit status {process.returncode}"
+        )
+        raise GitRemoteError(f"git ls-remote {address} failed: {message}")
     refs: dict[str, str] = {}
     for line in stdout.decode().splitlines():
         commit, _, name = line.partition("\t")

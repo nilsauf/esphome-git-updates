@@ -10,8 +10,8 @@ record with what new Sources start from, and forgets removed ones (ADR-0003).
 
 Each poll's `Snapshot` also decides an Install of it: it plans which commits
 and tags to install and which YAML to rewrite, or refuses when its pre-install
-checks fail (no OTA platform, or a Source following its Latest Commit without
-Refresh Policy `always`).
+checks fail (no OTA platform, a Source following its Latest Commit without
+Refresh Policy `always`, or a planned Version Tag below a sensor reading).
 
 It also keeps GitHub's comparison of each changed Source, for release notes:
 compared once while the change's two commits stay the same, asked again after a
@@ -39,7 +39,11 @@ from .git_sources import (
     OtaStatus,
     RefKind,
     RefLocation,
+    SensorFormat,
+    discover_git_sources,
+    is_commit_hash,
     rewritten,
+    without_userinfo,
 )
 from .github import Comparison, GitHubError, Release
 from .install import InstallPlan, YamlRewrite
@@ -78,12 +82,75 @@ class GitHub(Protocol):
         ...
 
 
-class InstalledVersions(Protocol):
-    """What the integration recorded at the last successful Install (ADR-0003)."""
+@dataclass(frozen=True)
+class _InstalledTag:
+    """The Installed Tag and whether a sensor reports it (ADR-0008)."""
 
-    def installed_commit(self, source_key: str) -> str | None: ...
+    value: str
+    reported: bool
 
-    def installed_tag(self, url: str) -> str | None: ...
+    def commit(self, tags: Mapping[str, str]) -> str | None:
+        """A sensor may spell the version differently from its remote tag."""
+        exact = tags.get(self.value)
+        if exact is not None or not self.reported:
+            return exact
+        version = Version.key(self.value)
+        matches = {commit for tag, commit in tags.items() if Version.key(tag) == version}
+        return matches.pop() if len(matches) == 1 else None
+
+
+class InstalledVersions:
+    """The live Installed Git Sensor readings and the Installed Record (ADR-0008)."""
+
+    def __init__(
+        self,
+        record: InstalledRecord,
+        read_sensor: Callable[[GitSource, SensorFormat], str | None],
+        confirmed_tag: Callable[[GitSource], bool],
+        outages: _Outages,
+    ) -> None:
+        self._record = record
+        self._read_sensor = read_sensor
+        self._confirmed_tag = confirmed_tag
+        self._outages = outages
+
+    def installed_commit(self, source: GitSource, latest: str) -> str | None:
+        reading = self.reading(source, SensorFormat.COMMIT)
+        if reading is None:
+            return self._record.installed_commit(source.key)
+        commit = reading.lower()
+        return latest if latest.lower().startswith(commit) else commit
+
+    def installed_tag(self, source: GitSource) -> _InstalledTag:
+        reported = self.reading(source, SensorFormat.VERSION)
+        tag = reported or self._record.installed_tag(source.url) or source.ref or ""
+        return _InstalledTag(tag, reported is not None)
+
+    def unresolved_format(self, source: GitSource) -> SensorFormat:
+        """A confirmed Tag Ref can have an older commit from a same-named branch."""
+        if self._confirmed_tag(source):
+            return SensorFormat.VERSION
+        if source.kind is RefKind.TAG and self._record.installed_commit(source.key) is not None:
+            return SensorFormat.COMMIT
+        return source.initial_sensor_format
+
+    def reading(self, source: GitSource, expected: SensorFormat) -> str | None:
+        """A usable Installed Git Sensor reading for what this Source follows."""
+        state = self._read_sensor(source, expected)
+        # A continuous outage can span the first tag written for an Unset Ref.
+        warning = (
+            source.url if expected is not SensorFormat.COMMIT or source.ref is None else source.key
+        )
+        value = state.strip() if state is not None else None
+        if value is not None and not expected.accepts(value):
+            self._outages.failed(
+                warning,
+                "Installed Git Sensor for %s has no usable reading, using the Installed Record",
+                source.name,
+            )
+            return None
+        self._outages.recovered(warning, "Installed Git Sensor warning for %s cleared", source.name)
+        return value
 
 
 class SourceChange(NamedTuple):
@@ -112,7 +179,7 @@ class _CommitFollowingSource:
         return self.source.key
 
     def shown(self, installed: InstalledVersions, comparisons: _ComparisonCache) -> ShownSource:
-        commit = installed.installed_commit(self.key)
+        commit = installed.installed_commit(self.source, self.latest_commit)
         return ShownSource(
             self.source.name,
             commit,
@@ -121,18 +188,12 @@ class _CommitFollowingSource:
         )
 
     def change(self, installed: InstalledVersions) -> SourceChange | None:
-        return _change(self, installed.installed_commit(self.key), self.latest_commit)
+        commit = installed.installed_commit(self.source, self.latest_commit)
+        return _change(self, commit, self.latest_commit)
 
     def recorded_commits(self) -> Mapping[str, str]:
         """The commits an Install records: the Latest Commit seen (ADR-0003)."""
         return {self.key: self.latest_commit}
-
-    def recorded_tags(self, installed: InstalledVersions) -> Mapping[str, str]:
-        return {}
-
-    def moves(self, installed: InstalledVersions) -> tuple[RefMove, ...]:
-        """A Latest Commit is followed without touching the ref."""
-        return ()
 
 
 @dataclass(frozen=True)
@@ -179,55 +240,41 @@ class _VersionFollowingSource:
 
     def shown(self, installed: InstalledVersions, comparisons: _ComparisonCache) -> ShownSource:
         tag, offered = self._installed_and_offered(installed)
-        offered_commit = self.version_tags.get(offered)
-        comparison = (
-            None
-            if offered_commit is None
-            else comparisons.get(self.key, self.version_tags.get(tag), offered_commit)
-        )
         return ShownSource(
             self.source.name,
-            tag,
+            tag.value,
             offered,
-            comparison,
+            comparisons.get(
+                self.key, tag.commit(self.version_tags), self.version_tags.get(offered)
+            ),
             versions=True,
-            releases=self._releases_between(tag, offered),
+            releases=self._releases_between(tag.value, offered),
         )
 
     def change(self, installed: InstalledVersions) -> SourceChange | None:
         tag, offered = self._installed_and_offered(installed)
-        return _change(self, self.version_tags.get(tag), self.version_tags.get(offered))
+        return _change(self, tag.commit(self.version_tags), self.version_tags.get(offered))
 
     def recorded_commits(self) -> Mapping[str, str]:
         return {}
 
-    def recorded_tags(self, installed: InstalledVersions) -> Mapping[str, str]:
-        """The Installed Tag an Install records: the version it builds (ADR-0007)."""
-        built = self._built(installed)
-        return {self.key: built} if built else {}
+    def _installed_and_offered(self, installed: InstalledVersions) -> tuple[_InstalledTag, str]:
+        """The Installed Tag and the one offered, with a live reading taking precedence."""
+        tag = installed.installed_tag(self.source)
+        return tag, self.offered(tag.value)
 
-    def moves(self, installed: InstalledVersions) -> tuple[RefMove, ...]:
-        """Where the ref moves to the version built, if it differs from the YAML's.
-
-        An Unset Ref gains a ref only when a newer version is offered.
-        """
-        tag, offered = self._installed_and_offered(installed)
-        built = self._built(installed)
-        unset_and_current = self.source.ref is None and offered == tag
-        if built == self.source.ref or unset_and_current:
-            return ()
-        return tuple((location, built) for location in self.source.written_at)
-
-    def _installed_and_offered(self, installed: InstalledVersions) -> tuple[str, str]:
-        """The Installed Tag (until seeded, the one the YAML names) and the one offered."""
-        tag = installed.installed_tag(self.key) or self.source.ref or ""
-        return tag, self.offered(tag)
-
-    def _built(self, installed: InstalledVersions) -> str:
-        """The version an Install pressed now builds: the one offered, if any, else the
-        one the YAML names, even if changed by hand."""
-        tag, offered = self._installed_and_offered(installed)
-        return offered if offered != tag else (self.source.ref or tag)
+    def plan_tag(self, installed: _InstalledTag) -> tuple[str | None, tuple[RefLocation, ...]]:
+        """The tag to record and where it needs writing (ADR-0007, ADR-0008)."""
+        offered = self.offered(installed.value)
+        if offered != installed.value and offered != self.source.ref:
+            return offered, self.source.written_at
+        if self.source.ref is not None:
+            return self.source.ref, ()
+        # An Unset Ref left alone builds the default branch. Preserve the old
+        # estimate without ever recording a sensor reading as a build target.
+        if installed.reported:
+            return None, ()
+        return installed.value or None, ()
 
     def _releases_between(self, installed: str, offered: str) -> tuple[Release, ...]:
         """The Releases newer than *installed*, up to *offered*, newest first."""
@@ -254,31 +301,6 @@ def _change(
     if installed is None or latest is None or installed == latest:
         return None
     return SourceChange(followed.key, followed.source.url, installed, latest)
-
-
-def _plan_install(
-    followed: Iterable[_FollowedSource],
-    installed: InstalledVersions,
-    files: Mapping[str, str],
-    port: str,
-    clean_build: bool,
-) -> InstallPlan:
-    """An Install of what *followed* shows: it records the Latest Commits and versions
-    shown (ADR-0003), after moving each ref to the version shown (ADR-0007), each
-    file of *files* (by path, as last read) written once with all its moves."""
-    commits: dict[str, str] = {}
-    tags: dict[str, str] = {}
-    moves: dict[str, list[RefMove]] = {}
-    for each in followed:
-        commits.update(each.recorded_commits())
-        tags.update(each.recorded_tags(installed))
-        for location, tag in each.moves(installed):
-            moves.setdefault(location.file, []).append((location, tag))
-    rewrites = tuple(
-        YamlRewrite(file, rewritten(files[file], edits), files[file])
-        for file, edits in moves.items()
-    )
-    return InstallPlan(commits, port, clean_build, tags=tags, rewrites=rewrites)
 
 
 @dataclass(frozen=True)
@@ -340,28 +362,74 @@ class Snapshot:
     files: Mapping[str, str]
     # What the YAML read says about installing over the air.
     check: PreInstallCheck
-    # The installed record, read when asked.
+    # The Installed Record and sensor readings, read when asked.
     record: InstalledVersions = field(compare=False, repr=False)
+    # All trackable Git Sources, even before a remote first answers.
+    sources: tuple[GitSource, ...] = ()
+
+    def sensor_formats(self) -> Mapping[GitSource, SensorFormat]:
+        """Each Git Source's expected reading, including unresolved refs."""
+        formats = {source: self.record.unresolved_format(source) for source in self.sources}
+        for each in self.followed.values():
+            formats[each.source] = (
+                SensorFormat.VERSION
+                if isinstance(each, _VersionFollowingSource)
+                else SensorFormat.COMMIT
+            )
+        return formats
 
     def install(self, port: str, clean_build: bool) -> InstallPlan | Refusal:
         """An Install as this poll showed it, or why it is refused.
 
-        The Install records the Latest Commits and versions this poll showed
-        (ADR-0003), after moving each ref to the version shown (ADR-0007) in the
-        files as this poll read them; each against the installed record as it is
-        now, so an Install recorded since rewrites nothing.
+        Plan from this poll's files and remotes (ADR-0007), checking every
+        known Version Tag against the current reading (ADR-0008).
         """
         if (refusal := self.check.refusal()) is not None:
             return refusal
-        return _plan_install(self.followed.values(), self.record, self.files, port, clean_build)
+        tags: dict[str, str] = {}
+        moves: dict[str, list[RefMove]] = {}
+        for source, expected in self.sensor_formats().items():
+            if expected is SensorFormat.COMMIT:
+                continue
+            followed = self.followed.get(source.url)
+            if isinstance(followed, _VersionFollowingSource):
+                installed = self.record.installed_tag(source)
+                reported = installed.value if installed.reported else None
+                planned, locations = followed.plan_tag(installed)
+                if planned is None:
+                    continue
+                for location in locations:
+                    moves.setdefault(location.file, []).append((location, planned))
+            elif source.ref is not None:
+                # A numeric commit prefix can look like a version until the
+                # remote has confirmed what this exact ref follows.
+                reported = self.record.reading(source, expected)
+                if expected is SensorFormat.EITHER and reported and is_commit_hash(reported):
+                    continue
+                planned = source.ref
+            else:
+                continue
+            tags[source.url] = planned
+            if reported and Version.key(planned) < Version.key(reported):
+                return Refusal(
+                    "install_refused_downgrade",
+                    {"source": source.name, "reported": reported, "planned": planned},
+                )
+        rewrites = tuple(
+            YamlRewrite(file, rewritten(self.files[file], edits), self.files[file])
+            for file, edits in moves.items()
+        )
+        return InstallPlan(
+            _latest_commits(self.followed.values()), port, clean_build, tags=tags, rewrites=rewrites
+        )
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Compared:
-    """GitHub's comparison of a change."""
+    """One change, kept only while its two commits stay the same."""
 
     change: SourceChange
-    comparison: Comparison
+    comparison: Comparison | None = None
 
 
 class _ComparisonCache:
@@ -370,7 +438,7 @@ class _ComparisonCache:
     def __init__(self) -> None:
         self._compared: dict[str, _Compared] = {}
 
-    def get(self, key: str, installed: str | None, latest: str) -> Comparison | None:
+    def get(self, key: str, installed: str | None, latest: str | None) -> Comparison | None:
         """The commits from *installed* to *latest* of the Source with *key*, if GitHub
         listed them."""
         compared = self._compared.get(key)
@@ -378,26 +446,20 @@ class _ComparisonCache:
             return None
         change = compared.change
         if change.installed != installed or change.latest != latest:
+            del self._compared[key]
             return None
         return compared.comparison
 
-    def missing(self, changes: Iterable[SourceChange]) -> list[SourceChange]:
-        """Those of *changes* without a comparison."""
-        return [change for change in changes if not self._has(change)]
-
-    def keep_only(
-        self, changes: Iterable[SourceChange], arrived: Iterable[tuple[SourceChange, Comparison]]
-    ) -> None:
-        """Keep the comparisons of *changes* only, with those *arrived* added."""
-        self._compared = {
-            change.key: self._compared[change.key] for change in changes if self._has(change)
-        }
-        self._compared.update(
-            (change.key, _Compared(change, comparison)) for change, comparison in arrived
-        )
-
-    def _has(self, change: SourceChange) -> bool:
-        return self.get(change.key, change.installed, change.latest) is not None
+    def track(self, changes: Iterable[SourceChange]) -> dict[SourceChange, _Compared]:
+        """Retain pending and completed comparisons only for unchanged Sources."""
+        current = {}
+        for change in changes:
+            previous = self._compared.get(change.key)
+            current[change] = (
+                previous if previous and previous.change == change else _Compared(change)
+            )
+        self._compared = {change.key: entry for change, entry in current.items()}
+        return current
 
 
 # The key GitHub's compare failures are warned about under: one for the Tracked Config.
@@ -444,9 +506,11 @@ class FollowedSources:
     A remote that cannot be asked keeps what was last known of it, and GitHub
     that cannot be asked keeps its last answer, so a Source does not flip
     between following Releases and Version Tags (ADR-0007). Each query combines
-    the last poll with the installed record as it is when asked.
+    the last poll with the current sensor readings and Installed Record.
 
     *title* gives the Tracked Config's title as it is when a message is logged.
+    *read_sensor* gives the raw state, an empty string for a missing sensor, or
+    None when no sensor is selected for that Source.
     """
 
     def __init__(
@@ -455,11 +519,17 @@ class FollowedSources:
         github: GitHub,
         record: InstalledRecord,
         title: Callable[[], str],
+        read_sensor: Callable[[GitSource, SensorFormat], str | None],
+        confirmed_tag: Callable[[GitSource], bool] = lambda source: False,
     ) -> None:
         self._remote = remote
         self._github = github
         self._record = record
-        self._last = _nothing_polled(record)
+        self._sensor_outages = _Outages(title)
+        self._installed = InstalledVersions(
+            record, read_sensor, confirmed_tag, self._sensor_outages
+        )
+        self._last = _nothing_polled(self._installed)
         # Each repository's Releases at GitHub's last answer, by url.
         self._answers: dict[str, tuple[Release, ...]] = {}
         self._comparisons = _ComparisonCache()
@@ -496,8 +566,11 @@ class FollowedSources:
         """Ask GitHub to compare each change still without a comparison; return whether
         any arrived. Only the comparisons of the changes are kept, so a change is
         compared once, and one that failed is asked for again next time."""
-        changes = self.changes()
-        wanted = self._comparisons.missing(changes)
+        wanted = {
+            change: entry
+            for change, entry in self._current_changes().items()
+            if entry.comparison is None
+        }
         results = await asyncio.gather(
             *(
                 self._github.compare(change.url, change.installed, change.latest)
@@ -506,41 +579,80 @@ class FollowedSources:
             return_exceptions=True,
         )
         failure: GitHubError | None = None
-        arrived: list[tuple[SourceChange, Comparison]] = []
+        arrived = False
+        current = self._current_changes()
         for change, result in zip(wanted, results, strict=True):
+            # A change can disappear and return while GitHub is answering.
+            entry = wanted[change]
+            if current.get(change) is not entry or entry.comparison is not None:
+                continue
             if isinstance(result, GitHubError):
                 failure = failure or result
             elif isinstance(result, BaseException):
                 raise result
             elif result is not None:
-                arrived.append((change, result))
+                entry.comparison = result
+                arrived = True
         if failure is not None:
             self._compare_outages.failed(
                 _COMPARE,
                 "release notes show only commit changes while GitHub cannot be asked: %s",
                 failure,
             )
-        elif any(result is not None for result in results):
+        elif arrived:
             # None is the adapter's answer for a url not on GitHub: GitHub was not asked.
             self._compare_outages.recovered(_COMPARE, "GitHub answers again")
-        self._comparisons.keep_only(changes, arrived)
-        return bool(arrived)
+        return arrived
+
+    async def async_yaml_written(
+        self, configuration: str, written: tuple[YamlRewrite, ...]
+    ) -> Snapshot:
+        """Carry the last poll's answers forward to the exact tags an Install wrote.
+
+        Rediscover from the text in memory so ref locations also reflect insertions
+        and length changes. Only acknowledged writes can move a Source without Git.
+        """
+        files = dict(self._last.files)
+        for rewrite in written:
+            if files.get(rewrite.file) == rewrite.expected:
+                files[rewrite.file] = rewrite.content
+
+        async def read(path: str) -> str:
+            return files[path]
+
+        discovery = await discover_git_sources(configuration, read)
+        previous = self._last.followed
+        followed = {}
+        for source in discovery.sources:
+            known = previous.get(source.key) or previous.get(source.url)
+            if known is not None:
+                followed[known.key] = replace(known, source=source)
+        self._last = replace(
+            self._last,
+            sources=discovery.sources,
+            files=MappingProxyType(files),
+            followed=MappingProxyType(followed),
+        )
+        return self._last
 
     def shown(self) -> tuple[ShownSource, ...]:
         """Each Followed Source, installed against latest, as the entity shows it, with
         the commits GitHub listed for its change."""
         return tuple(
-            followed.shown(self._record, self._comparisons)
+            followed.shown(self._installed, self._comparisons)
             for followed in self._last.followed.values()
         )
 
     def changes(self) -> list[SourceChange]:
         """The Followed Sources with an update whose two commits are known."""
-        return [
+        return list(self._current_changes())
+
+    def _current_changes(self) -> dict[SourceChange, _Compared]:
+        return self._comparisons.track(
             change
             for followed in self._last.followed.values()
-            if (change := followed.change(self._record))
-        ]
+            if (change := followed.change(self._installed))
+        )
 
     async def _poll(self, discovery: Discovery, files: Mapping[str, str]) -> Snapshot:
         previous = self._last.followed
@@ -549,10 +661,17 @@ class FollowedSources:
             return_exceptions=True,
         )
         followed: dict[str, _FollowedSource] = {}
+        unresolved: set[str] = set()
         for source, result in zip(discovery.sources, results, strict=True):
             if isinstance(result, GitRemoteError):
-                # It may have switched between following Latest Commit and versions.
-                kept = previous.get(source.key) or previous.get(source.url)
+                # A changed ref could name a branch, even if it looks like a version.
+                kept = previous.get(source.key)
+                if kept is None and source.written_at:
+                    versions = previous.get(source.url)
+                    if versions is not None and versions.source.ref == source.ref:
+                        kept = versions
+                    else:
+                        unresolved.add(source.url)
                 self._remote_outages.failed(source.key, _remote_failure(kept), source.name, result)
                 if kept is not None:
                     followed[kept.key] = replace(kept, source=source)
@@ -562,7 +681,10 @@ class FollowedSources:
             self._remote_outages.recovered(source.key, "%s is reachable again", source.name)
             followed[result.key] = result
         self._remote_outages.keep_only(source.key for source in discovery.sources)
-        followed = await self._with_releases(followed)
+        self._sensor_outages.keep_only(
+            key for source in discovery.sources for key in (source.url, source.key)
+        )
+        followed = await self._with_releases(followed, unresolved)
         await self._seed(discovery, followed)
         # Only a Source following Latest Commit can be built stale: a Pinned Ref
         # never moves, and a changed tag is a new `url@ref` in ESPHome's clone
@@ -577,7 +699,11 @@ class FollowedSources:
             ),
         )
         return Snapshot(
-            MappingProxyType(followed), MappingProxyType(dict(files)), check, self._record
+            MappingProxyType(followed),
+            MappingProxyType(dict(files)),
+            check,
+            self._installed,
+            discovery.sources,
         )
 
     async def _ask_remote(self, source: GitSource) -> _FollowedSource:
@@ -604,30 +730,33 @@ class FollowedSources:
         return _VersionFollowingSource(source, _version_tags(remote.tags))
 
     async def _with_releases(
-        self, followed: dict[str, _FollowedSource]
+        self, followed: dict[str, _FollowedSource], unresolved: set[str]
     ) -> dict[str, _FollowedSource]:
-        """*followed*, each Source following versions with its repository's Releases at
-        GitHub's last answer; the answers for any other repository are forgotten."""
+        """Keep the last answer while a changed ref awaits Git, but only use it
+        for a Source known to follow versions."""
         urls = [each.key for each in _following_versions(followed.values())]
         results = await asyncio.gather(
             *(self._github.releases(url) for url in urls), return_exceptions=True
         )
-        answers = {url: self._answers[url] for url in urls if url in self._answers}
+        keep = unresolved.union(urls)
+        answers = {url: self._answers[url] for url in keep if url in self._answers}
         for url, result in zip(urls, results, strict=True):
             if isinstance(result, GitHubError):
                 self._releases_outages.failed(
                     url,
                     "cannot ask GitHub for the Releases of %s, keeping the last answer: %s",
-                    url,
+                    without_userinfo(url),
                     result,
                 )
             elif isinstance(result, BaseException):
                 raise result
             else:
-                self._releases_outages.recovered(url, "GitHub lists the Releases of %s again", url)
+                self._releases_outages.recovered(
+                    url, "GitHub lists the Releases of %s again", without_userinfo(url)
+                )
                 answers[url] = result
         self._answers = answers
-        self._releases_outages.keep_only(urls)
+        self._releases_outages.keep_only(keep)
         return {
             key: (
                 replace(each, releases=answers.get(each.key))

@@ -66,6 +66,26 @@
         "data": {
           "device_id": "Gerät"
         }
+      },
+      "sensors": {
+        "title": "Sensoren für installierte Git-Versionen",
+        "description": "Wähle für jede vom verknüpften Gerät gemeldete Git-Quelle einen aktivierten Sensor dieses Geräts. Lass andere Felder leer, um die gespeicherten Installationsdaten zu verwenden."
+      },
+      "retry": {
+        "title": "Git-Quellen nicht verfügbar",
+        "description": "Der Device Builder konnte die Konfiguration oder eine eingebundene Datei nicht lesen. Du kannst es erneut versuchen oder die Einrichtung ohne Sensorauswahl abschließen.",
+        "menu_options": {
+          "retry": "Erneut versuchen",
+          "without_sensors": "Ohne Sensoren fortfahren"
+        }
+      },
+      "sensor_preview": {
+        "title": "Sensorwerte prüfen",
+        "description": "{readings}",
+        "menu_options": {
+          "save_sensors": "Auswahl speichern",
+          "sensors": "Auswahl ändern"
+        }
       }
     },
     "error": {
@@ -73,7 +93,9 @@
       "cannot_connect": "Verbindung zum Device Builder fehlgeschlagen.",
       "invalid_auth": "Der Device Builder hat den Benutzernamen oder das Passwort abgelehnt.",
       "unsupported_version": "Diese Version des Device Builders wird nicht unterstützt.",
-      "not_linkable_device": "Wähle ein Gerät der ESPHome- oder MQTT-Integration."
+      "not_linkable_device": "Wähle ein Gerät der ESPHome- oder MQTT-Integration.",
+      "duplicate_sensor": "Wähle für jede Git-Quelle einen anderen Sensor oder lass das Feld leer.",
+      "ineligible_sensor": "Wähle einen aktivierten Sensor des verknüpften Geräts."
     },
     "abort": {
       "already_configured": "Diese Konfiguration wird bereits überwacht.",
@@ -84,6 +106,14 @@
   "options": {
     "step": {
       "init": {
+        "title": "Optionen",
+        "menu_options": {
+          "settings": "Installation, Abfrage und Versionshinweise",
+          "sensors": "Sensoren für installierte Git-Versionen",
+          "clear_sensors": "Sensorauswahl löschen"
+        }
+      },
+      "settings": {
         "title": "Optionen für Installation, Abfrage und Versionshinweise",
         "data": {
           "clean_build": "Sauberer Build",
@@ -97,7 +127,27 @@
           "upload_address": "Wohin die Firmware hochgeladen wird. OTA lädt sie drahtlos an die eigene Adresse des Geräts hoch; gib eine IP-Adresse oder einen Hostnamen an, um stattdessen dorthin hochzuladen.",
           "github_token": "Optional. Wird verwendet, um GitHub-Quellen auf Releases zu prüfen und ihre Commits in den Versionshinweisen aufzulisten; es erhöht das GitHub-Limit von 60 Anfragen pro Stunde. Für öffentliche Repositories genügt ein Fine-grained Token ohne Berechtigungen."
         }
+      },
+      "sensors": {
+        "title": "Sensoren für installierte Git-Versionen",
+        "description": "Wähle für jede Git-Quelle einen eigenen aktivierten Sensor des verknüpften Geräts. Felder für fehlende oder deaktivierte Sensoren sind leer. Beim Speichern wird die Zuordnung für jedes leere Feld gelöscht. Dann gelten wieder die gespeicherten Installationsdaten."
+      },
+      "sensor_preview": {
+        "title": "Sensorwerte prüfen",
+        "description": "{readings}",
+        "menu_options": {
+          "save_sensors": "Auswahl speichern",
+          "sensors": "Auswahl ändern"
+        }
+      },
+      "clear_sensors": {
+        "title": "Sensorauswahl löschen",
+        "description": "Zurzeit stehen keine Git-Quellen oder passenden Sensoren zur Auswahl. Möchtest du alle gespeicherten Zuordnungen löschen und wieder die gespeicherten Installationsdaten verwenden?"
       }
+    },
+    "error": {
+      "duplicate_sensor": "Wähle für jede Git-Quelle einen anderen Sensor oder lass das Feld leer.",
+      "ineligible_sensor": "Wähle einen aktivierten Sensor des verknüpften Geräts."
     }
   },
   "issues": {
@@ -138,6 +188,9 @@
     "install_refused_missing_ota_and_refresh_policy": {
       "message": "Installation von {title} verweigert: Sein YAML hat keine `ota:`-Plattform {platforms}, daher kann es nicht drahtlos aktualisiert werden; flashe es einmal über USB mit aktiviertem OTA; außerdem fehlt den Git-Quellen {sources} `refresh: always`, daher baut ESPHome möglicherweise einen veralteten zwischengespeicherten Klon. Siehe Reparaturen"
     },
+    "install_refused_downgrade": {
+      "message": "Installation von {title} verweigert. Das Gerät meldet {source} {reported}. Die geplante Installation würde diese Git-Quelle auf {planned} zurückstufen. Prüfe die Referenz im YAML"
+    },
     "install_interrupted": {
       "message": "Installation von {title} wurde unterbrochen; sie wird fortgesetzt, sobald die Integration eingerichtet wird"
     },
@@ -156,5 +209,13 @@
     "git_sources_unreadable": {
       "message": "Die Git-Quellen von {configuration} können nicht gelesen werden: {error}"
     }
+  },
+  "common": {
+    "unset_ref": "Ref nicht gesetzt",
+    "commit": "Commit-Hash (7–40 Hexadezimalzeichen)",
+    "version": "Versions-Tag (zum Beispiel v1.4 oder 1.4.0)",
+    "either": "Commit oder Version, abhängig vom Repository. Verwende einen Commit-Hash (7–40 Hexadezimalzeichen) oder ein Versions-Tag (zum Beispiel v1.4).",
+    "no_reading": "Kein Messwert",
+    "fallback": "Unbrauchbarer Sensorwert. Bis ein gültiger Wert vorliegt, gelten die gespeicherten Installationsdaten."
   }
 }

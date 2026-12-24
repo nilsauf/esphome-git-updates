@@ -94,6 +94,7 @@ class TrackedConfigUpdate(CoordinatorEntity[EsphomeVersionCoordinator], UpdateEn
             entry.data[CONF_CONFIGURATION],
             entry.runtime_data.session,
             self._record,
+            self._git.async_yaml_written,
         )
         self._attr_unique_id = entry.entry_id
         if self._linked is not None:

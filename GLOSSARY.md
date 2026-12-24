@@ -69,12 +69,16 @@ _German_: Release
 A git tag whose name reads as a version (such as `v1.2.3` or `1.2`) without a prerelease suffix; tags are ordered by that version, never by date.
 _Avoid_: latest tag (when meaning the newest by date)
 
+**Installed Git Sensor**:
+An optional sensor on the Linked Device that reports which commit or version of a particular Git Source the device is running. Each Git Source can have its own Installed Git Sensor.
+_Avoid_: firmware version sensor, ESPHome version sensor
+
 **Installed Commit**:
-The commit of a Git Source that the integration recorded when it last successfully flashed the Tracked Config.
+The commit of a Git Source in the installed firmware. A valid Installed Git Sensor reading takes precedence over the last successful Install, with the Latest Commit at first discovery as the initial estimate.
 _Avoid_: current sha, deployed commit
 
 **Installed Tag**:
-The Version Tag of a Tag Ref that the integration recorded when it last successfully flashed the Tracked Config; until then, the tag the YAML names.
+The Version Tag of a Git Source in the installed firmware. A valid Installed Git Sensor reading takes precedence over the last successful Install, with the YAML tag or the first version followed for an Unset Ref as the initial estimate.
 _Avoid_: current release, YAML tag (when meaning what the device runs)
 
 **Latest Commit**:
@@ -89,7 +93,7 @@ The ESPHome version the Device Builder would compile with, not the newest ESPHom
 _Avoid_: latest ESPHome
 
 **Installed Record**:
-What the integration remembers about one Tracked Config: the Installed ESPHome Version, Installed Commits and Installed Tags of its last successful Install, the seeds that stand in for them until then, and the Install still running, if any.
+What the integration remembers about one Tracked Config's last successful Install, including the ESPHome version, commits and tags it built. It also holds the initial estimates that stand in until then and any Install still running.
 _Avoid_: store, state (when meaning what the integration remembers)
 
 **Refresh Policy**:

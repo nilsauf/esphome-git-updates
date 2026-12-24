@@ -20,6 +20,7 @@ from typing import Any
 
 import aiohttp
 
+from .git_sources import without_userinfo
 from .version_tags import is_version_tag
 
 _LOGGER = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ class Comparison:
 
 def github_repo(url: str) -> str | None:
     """`owner/repo` when the remote at *url* is on GitHub, else None."""
-    match = _GITHUB_REMOTE.fullmatch(url)
+    match = _GITHUB_REMOTE.fullmatch(url.partition("?")[0].partition("#")[0])
     return None if match is None else f"{match.group(1)}/{match.group(2)}"
 
 
@@ -225,7 +226,7 @@ class GitHub:
             "following its Version Tags",
             self._title(),
             _MAX_PAGES * RELEASES_PER_PAGE,
-            url,
+            without_userinfo(url),
         )
         return ()
 

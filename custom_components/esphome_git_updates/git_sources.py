@@ -15,7 +15,6 @@ from enum import Enum
 from typing import Any, NamedTuple
 
 import yaml
-from yarl import URL
 
 from .version_tags import is_version_tag
 
@@ -52,6 +51,21 @@ class RefKind(Enum):
     TAG = "tag"
     # No ref: the remote's default branch.
     UNSET = "unset"
+
+
+class SensorFormat(Enum):
+    """What a Git Source's Installed Git Sensor can report (ADR-0008)."""
+
+    COMMIT = "commit"
+    VERSION = "version"
+    EITHER = "either"
+
+    def accepts(self, value: str) -> bool:
+        if self is SensorFormat.COMMIT:
+            return is_commit_hash(value)
+        if self is SensorFormat.VERSION:
+            return is_version_tag(value)
+        return is_commit_hash(value) or is_version_tag(value)
 
 
 @dataclass(frozen=True)
@@ -115,6 +129,13 @@ class GitSource:
     def key(self) -> str:
         """What identifies the Source: its remote and ref, not its display name."""
         return f"{self.url}@{self.ref or 'HEAD'}"
+
+    @property
+    def initial_sensor_format(self) -> SensorFormat:
+        """A version-shaped name could be a branch until the remote answers."""
+        if self.kind is RefKind.TAG or (self.kind is RefKind.UNSET and self.written_at):
+            return SensorFormat.EITHER
+        return SensorFormat.COMMIT
 
 
 class OtaStatus(Enum):
@@ -277,11 +298,16 @@ _Loader.add_multi_constructor("!", _construct_tagged)
 
 
 def without_userinfo(url: str) -> str:
-    """*url* without any username and password, as shown to a user; a URL without
-    a scheme, such as a Git Source in scp-like form, as it is."""
+    """Omit credentials, query and fragment when showing a repository URL.
+
+    Leave scp-like paths intact. A file URL can have an empty authority.
+    """
     if "://" not in url:
         return url
-    return str(URL(url).with_user(None))
+    address = url.partition("?")[0].partition("#")[0]
+    scheme, _, rest = address.partition("://")
+    authority, separator, path = rest.partition("/")
+    return f"{scheme}://{authority.rpartition('@')[2]}{separator}{path}"
 
 
 class DiscoveryError(Exception):
@@ -299,18 +325,20 @@ async def discover_git_sources(configuration: str, read: Reader) -> Discovery:
         value = _substitute(candidate.source, gathered.substitutions)
         secret = _find_secret(value)
         if secret is not None:
-            untrackable.append(
-                f"{candidate.where} source depends on !secret {secret.name}: {value!r}"
-            )
+            untrackable.append(f"{candidate.where} source depends on !secret {secret.name}")
             continue
         source = _parse_source(value)
-        if source is not None and source.ref is None and _in_flow_style(value):
+        if source is None:
+            if isinstance(value, dict) and value.get("type") == "git":
+                untrackable.append(f"{candidate.where} source has a missing or invalid URL")
+            continue
+        if source.ref is None and _in_flow_style(value):
             untrackable.append(
-                f"{candidate.where} source {source.url} is a flow-style mapping, where "
+                f"{candidate.where} source {without_userinfo(source.url)} is a flow-style mapping, where "
                 "no ref can be inserted, so it cannot follow versions; it follows its "
                 "Latest Commit"
             )
-        if source is not None and not _is_pinned_to_a_commit(source):
+        if not _is_pinned_to_a_commit(source):
             parsed.append((candidate, source))
     refs = _refs_by_repository(source for _candidate, source in parsed)
     uses = _variable_uses(config)
@@ -573,7 +601,10 @@ async def _load(path: str, read: Reader, depth: int) -> Any:
         finally:
             loader.dispose()
     except yaml.YAMLError as err:
-        raise DiscoveryError(f"cannot parse {path}: {err}") from err
+        # PyYAML includes raw YAML snippets in its errors, potentially with credentials.
+        mark = getattr(err, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise DiscoveryError(f"cannot parse {path}{where}") from None
     return await _resolve_includes(document, posixpath.dirname(path), read, depth)
 
 
@@ -671,7 +702,9 @@ def _parse_source(value: Any) -> GitSource | None:
         )
         return GitSource(repo, f"https://github.com/{owner}/{repo}.git", ref, appended)
     if isinstance(value, dict) and value.get("type") == "git":
-        url = str(value["url"])
+        url = value.get("url")
+        if not isinstance(url, str) or not url.strip():
+            return None
         ref = value.get("ref")
         # A Tag Ref is located later; an empty `ref:` must not get a second one.
         insertion = None if "ref" in value else _url_key(value).ref_insertion
@@ -695,10 +728,16 @@ def _in_flow_style(source: Any) -> bool:
     return isinstance(source, dict) and "url" in source and _url_key(source).in_flow_style
 
 
+def is_commit_hash(value: str) -> bool:
+    """Whether a ref or sensor reading is a whole or abbreviated commit hash."""
+    return _COMMIT_SHA.fullmatch(value.lower()) is not None
+
+
 def _is_pinned_to_a_commit(source: GitSource) -> bool:
-    return source.ref is not None and _COMMIT_SHA.fullmatch(source.ref) is not None
+    return source.ref is not None and is_commit_hash(source.ref)
 
 
 def _repo_name(url: str) -> str:
+    url = without_userinfo(url)
     name = url.rstrip("/").rsplit("/", 1)[-1]
     return name.removesuffix(".git") or url

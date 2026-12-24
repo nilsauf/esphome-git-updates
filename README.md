@@ -77,9 +77,27 @@ With a Linked Device, the update entity is added to that device, the Installed E
 
 Leave it empty to give the update entity a device of its own, named after the entry. The integration then cannot see what the device runs: it assumes the device already runs the Device Builder's ESPHome version at setup, so it offers an ESPHome update only once that version changes, and after that the Installed ESPHome Version is what the last successful Install built. Installs are not checked for an offline device. The Linked Device cannot be changed later; remove the entry and add it again to change it.
 
+### 4. Installed Git Sensors
+
+If your firmware reports which commits or versions it runs, choose the corresponding **Installed Git Sensors** on the Linked Device. Setup shows one optional picker for each distinct Git Source it can track, including those in local packages and included files. Each picker names the repository and ref. **Unset Ref** means the YAML leaves the ref out. Use each sensor only once. Leave any picker blank to use the Installed Record for that Git Source.
+
+Setup skips this step if you have no Linked Device, no enabled sensors on it or no trackable Git Sources. If the Device Builder cannot read the YAML, choose **Retry** to read it again or **Continue without sensors** to keep the Linked Device and finish setup.
+
+On **Check sensor readings**, verify that the sensor reports the installed value for that repository. Use a commit hash of 7–40 hexadecimal characters for Latest Commit, or a Version Tag such as `v1.4` or `1.4.0` for Releases and Version Tags. For an Unset Ref or a name like `v1.4` that could be a branch, the preview accepts either format until Git confirms what the Source follows.
+
+Choose **Change selections** to correct a choice or **Save selections** to finish. You can save even if the device is offline or the preview warns about an unusable reading. The integration uses the Installed Record until the sensor reports a valid value.
+
 ## Options
 
 Open the entry's options with **Configure** on **Settings → Devices & services → ESPHome Git Updates**. Changing an option does not reload the entry, so it never interrupts a running Install.
+
+Choose **Installed Git Sensors** to edit the selections from [setup](#4-installed-git-sensors). The pickers show Git Sources from the last successful Git poll. On **Check sensor readings**, verify the value and format, then choose **Change selections** or **Save selections**. Firmware uses the new readings immediately.
+
+Leave a picker blank to clear its selection and use the Installed Record again. Missing or disabled sensors appear blank. If no pickers are available, **Clear sensor selections** lets you remove all saved choices after confirmation.
+
+Choose a sensor again under **Configure** after switching repositories or branches. A branch named `v1.2` still needs a commit hash. The selection survives Version Tag upgrades, including the first tag an Install writes for an Unset Ref. When an Unset Ref starts following Releases or Version Tags, the same sensor must start reporting a version.
+
+Choose **Install, polling and release notes** for the settings below. These open directly when there are no sensors to choose or clear.
 
 | Option | Default | What it does |
 | --- | --- | --- |
@@ -153,19 +171,27 @@ packages:
     refresh: always
 ```
 
-Floating Refs (a branch, or a tag that is not a Version Tag such as `stable`) follow their Latest Commit. An Unset Ref (a Git Source with no ref) follows the GitHub Releases or Version Tags of its repository as a Tag Ref does, and its Latest Commit only while the repository has neither; when it starts following a version, that version counts as installed, and the first Install of a newer one adds the ref (`ref: v1.5.0` after `url:`, or `@v1.5.0` on the `github://` shorthand). An Unset Ref in a flow-style mapping (`{type: git, url: ...}`) keeps following its Latest Commit, as no ref can be inserted there. A Tag Ref (a Version Tag such as `v1.2.3`) follows the newest GitHub Release (drafts, prereleases and non-version tags ignored), or, when the repository has no Releases or is not on GitHub, the highest Version Tag on its remote. Install writes the version shown into the YAML through the Device Builder (refusing if the file changed since it was read), then compiles and uploads; it rewrites the Tag Ref wherever its text is written: in the device YAML, an `!include`d or local-package file, the `@tag` of a `github://` shorthand, or a substitution used only for that ref, and in each of those places when the same Tag Ref is written more than once (see [ADR-0007](docs/adr/0007-install-rewrites-tag-refs.md)). A version YAML would read as a number, such as `1.10`, is written quoted. A Tag Ref whose text is shared (a substitution used elsewhere or defined twice, an include's `vars:`, a ref built from several parts, or the same repository at two different refs) is logged as untrackable instead. Pinned Refs (a commit) never produce an update. See [ADR-0004](docs/adr/0004-require-refresh-always.md) for why a Clean Build is not a substitute.
+Floating Refs follow their Latest Commit. These include all branches and moving tags such as `stable`. Pinned Refs name a commit and never produce an update. See [ADR-0004](docs/adr/0004-require-refresh-always.md) for why a Clean Build cannot replace `refresh: always`.
+
+A Tag Ref such as `v1.2.3` follows the newest GitHub Release, ignoring drafts, prereleases and non-version tags. If the repository has no Releases or is hosted elsewhere, it follows the highest Version Tag on its remote.
+
+An Unset Ref follows versions the same way, or the Latest Commit while there are no versions. The first version followed is an initial estimate of the Installed Tag. A valid Installed Git Sensor takes precedence. For example, if the first Release is `v1.5.0` and the sensor reports `v1.4.0`, Firmware offers `v1.5.0` immediately. Installing that update adds the first ref (`ref: v1.5.0` after `url:`, or `@v1.5.0` on the `github://` shorthand). An Unset Ref in a flow-style mapping (`{type: git, url: ...}`) keeps following its Latest Commit because no ref can be inserted there.
+
+When Firmware offers a newer Version Tag and the YAML does not already name it, Install writes that tag through the Device Builder before compiling and uploading. Install updates every occurrence, including in an `!include`d or local-package file, the `@tag` of a `github://` shorthand or a substitution used only for that ref. It quotes versions YAML would read as numbers, such as `1.10`. The integration skips refs that cannot be rewritten safely and refuses the Install if a file changed since it was read (see [ADR-0007](docs/adr/0007-install-rewrites-tag-refs.md)).
 
 ## How data is updated
 
-The integration polls; nothing is pushed to it.
+The integration polls the Device Builder and Git remotes. Home Assistant reports changes from the Linked Device as they happen.
 
 - **ESPHome version, every 5 minutes.** The Device Builder is asked for its ESPHome version, the Available ESPHome Version. If the Device Builder cannot be reached, the update entity becomes unavailable until a poll reaches it again. If it cannot be reached when the integration is set up, Home Assistant retries the setup later.
-- **Git Sources, every 30 minutes (the Git poll interval option, in minutes).** The integration reads the Configuration and every file it includes through the Device Builder, finds its Git Sources, and asks each Source's remote for its branches and tags. For a Tag Ref or Unset Ref on GitHub it also asks GitHub for the repository's Releases, and for each changed Source on GitHub it asks GitHub to compare the installed and latest commits, for the release notes. Changing the Git poll interval polls right away and then at the new interval. A failed poll keeps what the last good poll showed and logs why; a remote or GitHub that cannot be asked keeps its last answer. The update entity stays available.
+- **Git Sources, every 30 minutes (the Git poll interval option, in minutes).** The integration reads the Configuration and every file it includes through the Device Builder, finds its Git Sources, and asks each Source's remote for its branches and tags. For a Tag Ref or Unset Ref on GitHub it also asks GitHub for the repository's Releases, and for each changed Source on GitHub it asks GitHub to compare the installed and latest commits, for the release notes. Changing the Git poll interval polls right away and then at the new interval. A failed poll keeps what the last good poll showed and logs why. During a Git outage the integration reuses the last answer for the same repository and ref, including a Version Tag that Install just wrote. If you change the ref yourself, Git must confirm what it follows. If GitHub cannot list Releases, the integration keeps its last answer. The update entity stays available.
 - **GitHub's rate limit.** Without a token, GitHub allows 60 requests an hour from your IP address, shared by every Tracked Config. Set the GitHub token option to raise it; a fine-grained token with no permissions is enough for public repositories.
 - **Release notes, when opened.** Opening the release notes asks GitHub again for any comparison still missing.
 - **Install, when pressed.** An Install reads the YAML again and plans from that read (which commits and versions it installs, which Tag Refs it rewrites) before anything is compiled, so it never installs from a stale poll.
 
-The Installed ESPHome Version comes from the Linked Device's reported firmware version, read whenever the device registry changes it, and otherwise from the last successful Install. Installed Commits and Installed Tags are what the integration recorded at the last successful Install (see [ADR-0003](docs/adr/0003-integration-remembers-installed-commits.md)).
+The Installed ESPHome Version comes from the Linked Device's reported firmware version, read whenever the device registry changes it, and otherwise from the last successful Install.
+
+**Firmware** reads each selected Installed Git Sensor at startup and whenever its state changes. A valid reading immediately takes precedence over the Installed Record for that Git Source. Without a usable reading, Firmware uses the last successful Install or an initial estimate (see [ADR-0008](docs/adr/0008-prefer-installed-git-sensors.md)).
 
 ## Supported functionality
 
@@ -178,24 +204,32 @@ The entity is `on` when any Source differs from what is installed: the ESPHome v
 | Attribute | What it shows |
 | --- | --- |
 | `installed_version` | The Installed ESPHome Version, followed by each tracked Git Source's Installed Commit (shortened) or Installed Tag in parentheses, for example `2026.10.1 (components 1a2b3c4, marsrelay v1.4.0)`. Unknown while any part of it is unknown. A Configuration without tracked Git Sources shows only the ESPHome version. |
-| `latest_version` | The same composite for what an Install would build: the Available ESPHome Version and each Source's Latest Commit or newest Release or Version Tag. |
+| `latest_version` | The Available ESPHome Version and each Git Source's Latest Commit or offered Version Tag. A Source following versions shows its Installed Tag until a strictly newer version is available. |
 | `release_summary` | One `<source> <installed> → <latest>` part per changed Source, joined by `; `, with the commit count for a GitHub Source once GitHub has compared it, for example `components 1a2b3c4 → 5d6e7f8 (3 commits)`. Cut to 255 characters. |
 | `in_progress` | `true` while an Install runs. |
 | `update_percentage` | The Install's progress, 0 to 100, while it runs: compile up to 90 (a Clean Build takes the first 5), upload the rest. |
 
 Sources are named after their repository, with `@<ref>` added when the same repository appears at two refs.
 
-**Release notes** (the entity's release notes, shown in the update dialog) have a section per changed Source. A Source following GitHub Releases lists each newer Release with its notes; a Source following commits on GitHub lists its new commits with links; other Sources show the installed and latest commit or tag. Release notes need GitHub to answer: while it cannot, they show only the change.
+**Release notes** in the update dialog show a section for each changed Source. A GitHub Source lists each newer Release with its notes or, when it has no applicable Releases, links to the new commits if GitHub can compare them. Other Sources show the installed and latest commit or tag.
+
+When an Installed Git Sensor reports a version, Firmware looks for an exact tag name first. If that fails, it can use equivalent tags such as `v1.2` and `1.2.0` only if they point to the same commit. If no tag matches or the matches point to different commits, the notes still show the version change and any applicable Release text. The commit count and list are omitted.
 
 ### Install
 
-The entity supports **Install** (the `update.install` action, without `version` or `backup`) and **Skip**, as every Home Assistant update entity does. An Install:
+Install checks the YAML, the remotes and the current sensor readings again. The YAML and remote determine the build target. If the device reports `v1.2` and both the YAML and latest Release say `v1.4`, Firmware offers `v1.4` and builds it without rewriting the ref.
 
-1. reads the YAML again and checks it; it is refused if the device looks offline (every entity of its Linked Device is unavailable), the YAML cannot be read, or a check below fails;
-2. writes the newer Version Tag of each Tag Ref (and of each Unset Ref that follows versions) into the YAML through the Device Builder;
-3. runs a Clean Build if the option is set, then compiles and uploads over the air (to the Upload address option, by default the device's own address), reporting progress in `update_percentage`.
+If a valid reading shows that a planned Version Tag is older than the Installed Tag, the whole Install stops before any file changes or jobs start. This also protects Git Sources when you install an ESPHome update. Once Git confirms a Tag Ref or the Device Builder accepts a Version Tag rewrite, this check still applies if Home Assistant restarts during a Git outage. A numeric reading such as `20261222` then counts as a version.
 
-The action waits until the Install ends, and fails with the reason if the Install does not succeed. A failed Install, one the Device Builder deferred because the device is offline, and one that succeeded with ESPHome warnings each leave a persistent notification titled `<entry title>: <what happened>`, with the end of the build log for a failure. A successful Install records what it installed, so the entity turns `off` (with a Linked Device and a new ESPHome version, once the device has restarted and reports that version). An Install still running when Home Assistant stops is picked up again at the next start.
+The entity supports **Install** (the `update.install` action, without `version` or `backup`) and **Skip**. An Install runs in three steps.
+
+1. The integration reads the YAML again and checks it. Install stops if the device looks offline (every other entity of the Linked Device is unavailable), the YAML cannot be read or a check below fails.
+2. The integration writes each newer Version Tag through the Device Builder if the YAML does not already name it.
+3. The Device Builder runs a Clean Build if enabled, then compiles and uploads over the air to the **Upload address** (the device's own address by default). Firmware reports progress in `update_percentage`.
+
+The action waits until the Install ends, and fails with the reason if the Install does not succeed. A failed Install, one the Device Builder deferred because the device is offline, and one that succeeded with ESPHome warnings each leave a persistent notification titled `<entry title>: <what happened>`, with the end of the build log for a failure.
+
+If Home Assistant restarts during an Install, it resumes following the Device Builder's jobs. Sensor changes update **Firmware** without changing the running build. Once the upload succeeds, the integration records the build and finishes the Install without waiting for the device to reconnect.
 
 ### Repair issues
 
@@ -214,7 +248,7 @@ If a manually located Device Builder rejects the stored username and password, t
 ## Use cases
 
 - **A shared component repository that follows `main`.** Several devices pull `external_components` from your own repository at `ref: main` with `refresh: always`. Each push to `main` shows an update on each of those devices, with the new commits in the release notes; Install builds and flashes the commit that was latest when you pressed it.
-- **A Configuration pinned to a release.** A device uses `external_components` at `ref: v1.4.0`, a Tag Ref. When the repository publishes Release `v1.5.0`, the entity offers it with its release notes, and Install rewrites the ref to `v1.5.0` in the YAML before building, so the YAML always says what the device runs.
+- **A Configuration pinned to a release.** A device uses `external_components` at `ref: v1.4.0`, a Tag Ref. When the repository publishes Release `v1.5.0`, the entity offers it with its release notes, and Install rewrites the ref to `v1.5.0` in the YAML before building.
 - **A fleet of devices built from one Configuration.** Several identical devices share one remote `packages:` repository. Add the integration once per device's Configuration; each device gets its own update entity, so you can install on one device first and on the rest once it works.
 - **Keeping ESPHome itself current.** Even a Configuration with no Git Sources gets an update whenever the Device Builder's ESPHome version changes, with progress and a notification on failure, from the same entity as its Git Sources.
 
@@ -240,7 +274,7 @@ actions:
            or state_attr('update.living_room_sensor_firmware', 'latest_version') }}
 ```
 
-Install at night, and report how it went. `continue_on_error` lets the automation report a failed Install instead of stopping. A failure keeps the entity `on`; after a success it turns `off`, which can take until the device has restarted and reconnected:
+Install at night and report whether **Firmware** turns `off` within five minutes. The automation continues after an Install error. A slow reboot or a sensor still reporting the old version can also leave the update visible.
 
 ```yaml
 alias: Install ESPHome Git updates at night
@@ -264,9 +298,9 @@ actions:
       title: Living room sensor
       message: >-
         {% if wait.completed %}
-          Installed {{ state_attr('update.living_room_sensor_firmware', 'installed_version') }}.
+          Firmware reports {{ state_attr('update.living_room_sensor_firmware', 'installed_version') }}.
         {% else %}
-          Install did not succeed; see the notification in Home Assistant.
+          The update may still be pending. Check Home Assistant notifications and the device readings.
         {% endif %}
 ```
 
@@ -316,9 +350,33 @@ Out of scope:
 - **A Deferred Install is refused.** When the device is offline, the Device Builder would keep the firmware and flash it once the device comes back. The integration never lets it: the queued update is cleared, nothing is installed, and the Install fails with "device offline". Install again once the device is online.
 - **An offline Linked Device is refused.** When every other entity of the Linked Device is unavailable, Install is refused before anything is compiled. A Linked Device with no other entities is never taken to be offline.
 - **Only what the Device Builder lists is visible.** Setup offers only the Configurations the Device Builder lists, and every file is read through the Device Builder. If it refuses to read an included file, the Git Sources in it are no longer checked (see the *Device Builder refused to read a file* Repair issue below).
-- **A Tag Ref is rewritten in the YAML on Install.** Installing a newer Version Tag writes it into the YAML through the Device Builder before compiling, wherever the ref is written, including an `!include`d file or a substitution ([ADR-0007](docs/adr/0007-install-rewrites-tag-refs.md)). The first Install of a newer version for an Unset Ref adds a ref. If the file changed since it was read, the Install is refused rather than overwriting your edit.
+- **An Install can rewrite the YAML.** If the YAML needs a new Version Tag, Install writes it through the Device Builder before compiling, wherever the ref is written, including an `!include`d file or a substitution ([ADR-0007](docs/adr/0007-install-rewrites-tag-refs.md)). The first Install of a newer version for an Unset Ref adds a ref. If the file changed since it was read, the Install is refused rather than overwriting your edit.
 
 ## Troubleshooting
+
+### An Installed Git Sensor has no usable reading
+
+If the log names a Git Source whose sensor still shows a valid reading, check that the sensor is enabled and belongs to the Linked Device. Firmware resumes using it as soon as both conditions hold. Renaming a sensor preserves the selection. If you replace it, choose the new sensor under **Configure** even if it has the same entity ID.
+
+For a branch or moving tag such as `stable`, check that the sensor state contains only a commit hash of 7–40 hexadecimal characters, such as `a1b2c3d`. Every digit must match the start of the Latest Commit for Firmware to consider it current. Surrounding whitespace and sensor attributes are ignored. Mixed values such as `v1.4.0-3-ga1b2c3d` are invalid.
+
+For Releases or Version Tags, use one to four non-negative integers separated by dots, optionally prefixed with `v` or `V`. Firmware compares the numbers with missing parts set to zero. For example, `1.4`, `1.4.0` and `v1.4.0` are equal, and `v1.10` is newer than `v1.9`.
+
+A missing, unavailable, unknown or invalid reading logs one warning for that Git Source until a valid reading arrives. Meanwhile Firmware uses the Installed Record. Before the first successful Install, the estimated Installed Commit is the Latest Commit seen at first discovery, which can hide an update after a manual flash.
+
+The initial Installed Tag comes from the YAML or, for an Unset Ref, the first version followed.
+
+### Install would downgrade a Git Source
+
+If the device reports `v1.5`, the latest Release is `v1.4` and your YAML names `v1.3`, Firmware offers no Git update. Install would still build `v1.3`. Check the selected sensor under **Configure**. If the reading is correct, set the named Git Source's ref in the YAML to the installed version or a newer available tag, then retry.
+
+### Firmware still shows an update after upload
+
+Give the device time to reboot. **Firmware** can stay `on` while the Linked Device reports the old ESPHome version or an Installed Git Sensor reports an older commit or tag. The integration never retries automatically. If the sensor goes offline, Firmware uses the commit or tag from the last successful Install, even after a Home Assistant restart. A valid reading takes precedence again immediately.
+
+### Compilation or upload failed after the YAML changed
+
+The YAML keeps its new ref. The Installed Record still holds the previous successful build or the initial estimate. Check the failure notification, fix the problem and press **Install** again once the device is online. If the target is unchanged, the retry uses the updated YAML without rewriting it.
 
 ### Repair issues
 

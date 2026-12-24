@@ -35,7 +35,7 @@ async def test_releases_are_asked_for_one_page_when_it_holds_a_release(
         fake_github.release(REPO, f"v1.5.0-nightly{build}", prerelease=True)
     fake_github.release(REPO, "v1.5.0", title="Five")
 
-    releases = await _github(session).releases(GITHUB_URL)
+    releases = await _github(session).releases(f"{GITHUB_URL}?token=private")
 
     assert [release.tag for release in releases] == ["v1.5.0"]
     assert fake_github.releases_pages == [1]
@@ -65,13 +65,15 @@ async def test_pages_without_a_release_are_asked_for_at_most_five_times_and_warn
     for build in range(500):
         fake_github.release(REPO, f"v1.5.0-nightly{build}", prerelease=True)
     github = _github(session)
+    private = GITHUB_URL.replace("github.com", "deploy:password@github.com")
 
-    assert await github.releases(GITHUB_URL) == ()
+    assert await github.releases(private) == ()
     assert fake_github.releases_pages == [1, 2, 3, 4, 5]
     assert caplog.text.count("all drafts or prereleases") == 1
     assert TITLE in caplog.text
+    assert "password" not in caplog.text
 
-    assert await github.releases(GITHUB_URL) == ()
+    assert await github.releases(private) == ()
     assert caplog.text.count("all drafts or prereleases") == 1
 
 

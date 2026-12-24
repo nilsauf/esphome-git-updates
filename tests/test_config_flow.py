@@ -11,8 +11,9 @@ import pytest
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.esphome_git_updates.const import DOMAIN
@@ -312,6 +313,351 @@ async def test_a_device_of_another_integration_is_refused(hass: HomeAssistant) -
     assert result["errors"] == {"device_id": "not_linkable_device"}
 
 
+def _entity(
+    hass: HomeAssistant, device: dr.DeviceEntry, name: str, domain: str = "sensor"
+) -> er.RegistryEntry:
+    entry = hass.config_entries.async_get_known_entry(device.config_entry_id)
+    return er.async_get(hass).async_get_or_create(
+        domain, entry.domain, name, config_entry=entry, device_id=device.id
+    )
+
+
+@pytest.mark.parametrize("domain", ["esphome", "mqtt"])
+async def test_the_optional_pickers_offer_only_the_linked_devices_enabled_sensors(
+    hass: HomeAssistant, domain: str
+) -> None:
+    device = _device(hass, domain, "host-node")
+    sensor = _entity(hass, device, "reported")
+    _entity(hass, device, "switch", "switch")
+    disabled = _entity(hass, device, "disabled")
+    er.async_get(hass).async_update_entity(
+        disabled.entity_id, disabled_by=er.RegistryEntryDisabler.USER
+    )
+    other = _device(hass, domain, "other", mac="11:22:33:44:55:66")
+    _entity(hass, other, "another")
+    files = {
+        "host-node.yaml": """
+substitutions:
+  branch: main
+packages:
+  shared: !include shared.yaml
+  private:
+    url: https://deploy:password@git.example/team/private.git
+    ref: v1.2
+""",
+        "shared.yaml": """
+external_components:
+  - source: github://alice/blink@$branch
+  - source: github://alice/blink@main
+  - source: github://alice/library@abc1234
+  - source: {type: git, url: !secret private_repo}
+  - source: {type: git, url: https://git.example/team/driver.git}
+""",
+    }
+    async with serve(load_fixture("list"), files) as (url, fake):
+        result = await _pick(hass, await _start(hass, url), "host-node.yaml", device_id=device.id)
+
+    assert fake.mismatches == []
+    assert result["step_id"] == "sensors"
+    schema = result["data_schema"]
+    assert schema is not None
+    labels = [str(key) for key in schema.schema]
+    assert len(labels) == 3
+    assert any("team/private" in label and "v1.2" in label for label in labels)
+    assert any("alice/blink" in label and "main" in label for label in labels)
+    assert any("team/driver" in label and "Unset Ref" in label for label in labels)
+    assert "password" not in str(labels) and "deploy" not in str(labels)
+    for key, picker in schema.schema.items():
+        assert not (key.description or {}).get("suggested_value")
+        assert picker.config["include_entities"] == [sensor.entity_id]
+
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["device_id"] == device.id
+    assert not result["options"]
+
+
+async def test_setup_skips_malformed_git_urls_and_keeps_trackable_siblings(
+    hass: HomeAssistant,
+) -> None:
+    device = _device(hass, "mqtt", "host-node")
+    _entity(hass, device, "reported")
+    result = await _to_sensor_step(
+        hass,
+        device,
+        """
+external_components:
+  - source: {type: git}
+  - source: {type: git, url: ~}
+  - source: {type: git, url: {token: private}}
+  - source: {type: git, url: '  '}
+  - source: github://alice/blink@main
+""",
+    )
+
+    assert result["step_id"] == "sensors"
+    schema = result["data_schema"]
+    assert schema is not None
+    (key,) = schema.schema
+    assert "alice/blink" in str(key)
+
+
+async def test_setup_skips_pickers_when_no_source_can_be_tracked(hass: HomeAssistant) -> None:
+    device = _device(hass, "mqtt", "host-node")
+    _entity(hass, device, "reported")
+    files = {
+        "host-node.yaml": """
+packages:
+  pinned: github://alice/blink@abc1234
+  short: github://alice/library@ABCD123
+  full:
+    url: https://git.example/team/driver.git
+    ref: ABCDEF0123456789ABCDEF0123456789ABCDEF01
+"""
+    }
+    async with serve(load_fixture("list"), files) as (url, _):
+        result = await _pick(hass, await _start(hass, url), "host-node.yaml", device_id=device.id)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["device_id"] == device.id
+
+
+@pytest.mark.parametrize("retry", [True, False])
+async def test_an_unreadable_configuration_can_be_retried_or_skipped(
+    hass: HomeAssistant, retry: bool
+) -> None:
+    device = _device(hass, "esphome", "host-node")
+    _entity(hass, device, "reported")
+    files = {"host-node.yaml": "packages:\n  local: !include missing.yaml\n"}
+    async with serve(load_fixture("list"), files) as (url, fake):
+        result = await _pick(hass, await _start(hass, url), "host-node.yaml", device_id=device.id)
+        assert result["type"] is FlowResultType.MENU
+        assert result["menu_options"] == ["retry", "without_sensors"]
+        if retry:
+            fake.files["missing.yaml"] = "packages:\n  remote: github://alice/blink@main\n"
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {"next_step_id": "retry"}
+            )
+            assert result["step_id"] == "sensors"
+        else:
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {"next_step_id": "without_sensors"}
+            )
+            assert result["type"] is FlowResultType.CREATE_ENTRY
+            assert result["data"]["device_id"] == device.id
+            assert not result["options"]
+
+
+async def _to_sensor_step(
+    hass: HomeAssistant,
+    device: dr.DeviceEntry,
+    yaml: str = """
+external_components:
+  - source: github://alice/blink@main
+  - source: github://alice/driver@v2.0
+""",
+) -> ConfigFlowResult:
+    async with serve(load_fixture("list"), {"host-node.yaml": yaml}) as (url, _):
+        return await _pick(hass, await _start(hass, url), "host-node.yaml", device_id=device.id)
+
+
+async def test_setup_previews_and_saves_a_subset_by_registry_identity(hass: HomeAssistant) -> None:
+    device = _device(hass, "mqtt", "host-node")
+    sensor = _entity(hass, device, "reported")
+    hass.states.async_set(sensor.entity_id, "abc1234")
+    result = await _to_sensor_step(hass, device)
+    schema = result["data_schema"]
+    assert schema is not None
+    blink = next(str(key) for key in schema.schema if "blink" in str(key))
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {blink: sensor.entity_id}
+    )
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["save_sensors", "sensors"]
+    preview = str(result["description_placeholders"])
+    assert "blink" in preview and "driver" not in preview
+    assert sensor.entity_id in preview and "abc1234" in preview
+    assert "7–40" in preview and "hexadecimal" in preview
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "save_sensors"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert list(result["result"].options["installed_git_sensors"].values()) == [sensor.id]
+
+
+async def test_two_sources_cannot_share_the_same_sensor(hass: HomeAssistant) -> None:
+    device = _device(hass, "esphome", "host-node")
+    sensor = _entity(hass, device, "reported")
+    result = await _to_sensor_step(hass, device)
+    schema = result["data_schema"]
+    assert schema is not None
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {str(key): sensor.entity_id for key in schema.schema}
+    )
+    assert result["step_id"] == "sensors"
+    assert result["errors"] == {"base": "duplicate_sensor"}
+
+
+async def test_setup_refuses_ineligible_entities_and_rechecks_when_submitted(
+    hass: HomeAssistant, entity_registry: er.EntityRegistry
+) -> None:
+    device = _device(hass, "mqtt", "host-node")
+    other = _device(hass, "mqtt", "other", mac="11:22:33:44:55:66")
+    elsewhere = _entity(hass, other, "remote")
+    switch = _entity(hass, device, "switch", "switch")
+    disabled = _entity(hass, device, "disabled")
+    entity_registry.async_update_entity(
+        disabled.entity_id, disabled_by=er.RegistryEntryDisabler.USER
+    )
+    available = _entity(hass, device, "available")
+    moving = _entity(hass, device, "moving")
+    result = await _to_sensor_step(hass, device)
+    schema = result["data_schema"]
+    assert schema is not None
+    label = str(next(iter(schema.schema)))
+    for ineligible in (elsewhere, disabled, switch):
+        with pytest.raises(InvalidData):
+            await hass.config_entries.flow.async_configure(
+                result["flow_id"], {label: ineligible.entity_id}
+            )
+
+    entity_registry.async_update_entity(moving.entity_id, device_id=other.id)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {label: moving.entity_id}
+    )
+    assert result["step_id"] == "sensors"
+    assert result["errors"] == {"base": "ineligible_sensor"}
+    schema = result["data_schema"]
+    assert schema is not None
+    assert schema.schema[label].config["include_entities"] == [available.entity_id]
+
+
+async def test_a_replacement_cannot_take_over_between_preview_and_save(
+    hass: HomeAssistant, entity_registry: er.EntityRegistry
+) -> None:
+    device = _device(hass, "mqtt", "host-node")
+    sensor = _entity(hass, device, "reported")
+    result = await _to_sensor_step(hass, device)
+    schema = result["data_schema"]
+    assert schema is not None
+    label = str(next(iter(schema.schema)))
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {label: sensor.entity_id}
+    )
+    entity_registry.async_remove(sensor.entity_id)
+    replacement = _entity(hass, device, "replacement")
+    assert replacement.entity_id == sensor.entity_id and replacement.id != sensor.id
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "save_sensors"}
+    )
+    assert result["step_id"] == "sensors"
+    assert result["errors"] == {"base": "ineligible_sensor"}
+
+
+@pytest.mark.parametrize(
+    ("source", "state", "expected", "warn"),
+    [
+        ("github://alice/blink@main", "unavailable", "7–40", True),
+        ("github://alice/blink@main", None, "7–40", True),
+        ("github://alice/blink@stable", "v1.0", "7–40", True),
+        ("github://alice/blink@stable", " ABCD123 ", "7–40", False),
+        ("github://alice/blink@v1.4", "v1.0-3-gabc1234", "Commit or version", True),
+        ("github://alice/blink@v1.4", " V1.0 ", "Commit or version", False),
+        ("github://alice/blink@v1.4", "abc1234", "Commit or version", False),
+        ("github://alice/blink", "v1.0", "Commit or version", False),
+        ("github://alice/blink", "abc1234", "Commit or version", False),
+        ("github://alice/blink", "unknown", "Commit or version", True),
+        ("{type: git, url: https://git.example/team/driver.git}", "v1.0", "7–40", True),
+    ],
+)
+async def test_the_preview_warns_about_an_unusable_value_and_allows_saving(
+    hass: HomeAssistant, source: str, state: str | None, expected: str, warn: bool
+) -> None:
+    device = _device(hass, "esphome", "host-node")
+    sensor = _entity(hass, device, "reported")
+    if state is not None:
+        hass.states.async_set(sensor.entity_id, state)
+    result = await _to_sensor_step(hass, device, f"external_components:\n  - source: {source}\n")
+    schema = result["data_schema"]
+    assert schema is not None
+    (key,) = schema.schema
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {str(key): sensor.entity_id}
+    )
+    preview = str(result["description_placeholders"])
+    assert expected in preview
+    assert (state.strip() if state is not None else "No reading") in preview
+    assert ("Installed Record" in preview) == warn
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "save_sensors"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert list(result["result"].options["installed_git_sensors"].values()) == [sensor.id]
+
+
+async def test_setup_can_change_a_selection_after_a_warning_in_german(
+    hass: HomeAssistant,
+) -> None:
+    hass.config.language = "de"
+    device = _device(hass, "mqtt", "host-node")
+    sensor = _entity(hass, device, "reported")
+    result = await _to_sensor_step(hass, device, "packages:\n  lib: github://alice/blink\n")
+    schema = result["data_schema"]
+    assert schema is not None
+    (key,) = schema.schema
+    assert "Ref nicht gesetzt" in str(key)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {str(key): sensor.entity_id}
+    )
+    assert "Unbrauchbarer Sensorwert" in str(result["description_placeholders"])
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "sensors"}
+    )
+    schema = result["data_schema"]
+    assert schema is not None
+    (key,) = schema.schema
+    assert key.description["suggested_value"] == sensor.entity_id
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert not result["options"]
+
+
+async def test_picker_preview_and_entry_keep_the_repository_credentials_private(
+    hass: HomeAssistant,
+) -> None:
+    device = _device(hass, "esphome", "host-node")
+    sensor = _entity(hass, device, "reported")
+    result = await _to_sensor_step(
+        hass,
+        device,
+        """
+packages:
+  private:
+    url: https://deploy:password@git.example/team/private.git?token=secret
+    ref: v1.2
+  local:
+    url: file:///home/user/local.git
+    ref: main
+""",
+    )
+    schema = result["data_schema"]
+    assert schema is not None
+    private, local = map(str, schema.schema)
+    assert "team/private" in private and "local.git" in local
+    preview = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {private: sensor.entity_id}
+    )
+    saved = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "save_sensors"}
+    )
+    visible = str([private, preview["description_placeholders"], saved["options"]])
+    assert all(secret not in visible for secret in ("deploy", "password", "token=secret"))
+
+
 async def _options_form(hass: HomeAssistant) -> tuple[MockConfigEntry, ConfigFlowResult]:
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -407,5 +753,5 @@ async def _options_form_of(
 ) -> tuple[MockConfigEntry, ConfigFlowResult]:
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
+    assert result["step_id"] == "settings"
     return entry, result

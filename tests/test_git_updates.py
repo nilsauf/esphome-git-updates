@@ -6,23 +6,37 @@ from a files map; each Git Source's remote is a real repository on disk.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
+from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.esphome_git_updates.connection import protocol_issue_id
 from custom_components.esphome_git_updates.const import DOMAIN
 from fake_device_builder import FakeDeviceBuilder, serve, server_info
 from git_repo import GitRepo
 from stored_record import stored_record
-from tracked_config import CONFIGURATION, ENTITY_ID, OTA, install, set_up, tick
+from tracked_config import (
+    CONFIGURATION,
+    ENTITY_ID,
+    OTA,
+    add_sensor,
+    install,
+    linked_device,
+    sensor_options,
+    set_up,
+    tick,
+)
 
 
 def _config(*sources: str) -> str:
@@ -47,6 +61,232 @@ def _state(hass: HomeAssistant) -> Any:
     state = hass.states.get(ENTITY_ID)
     assert state is not None
     return state
+
+
+async def test_firmware_tracks_the_reported_commit_for_the_selected_source_only(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    tmp_path: Path,
+) -> None:
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, " deadbee ")
+    sensors = GitRepo(tmp_path / "sensors")
+    builder.files[CONFIGURATION] = _config(marsrelay.url, sensors.url)
+    await set_up(hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url))
+
+    latest = marsrelay.latest_commit()[:7]
+    other = sensors.latest_commit()[:7]
+    state = _state(hass)
+    assert state.state == STATE_ON
+    assert (
+        state.attributes["installed_version"] == f"2026.10.1 (marsrelay deadbee, sensors {other})"
+    )
+    assert state.attributes["latest_version"] == f"2026.10.1 (marsrelay {latest}, sensors {other})"
+    assert state.attributes["release_summary"] == f"marsrelay deadbee → {latest}"
+
+    # A new reading takes effect before the next poll can see the other push.
+    sensors.push()
+    hass.states.async_set(sensor.entity_id, latest, {"commit": "deadbee"})
+    await hass.async_block_till_done()
+    state = _state(hass)
+    assert state.state == STATE_OFF
+    assert (
+        state.attributes["installed_version"] == f"2026.10.1 (marsrelay {latest}, sensors {other})"
+    )
+    assert state.attributes["latest_version"] == state.attributes["installed_version"]
+    assert state.attributes["release_summary"] is None
+
+
+async def test_firmware_shows_a_mismatch_beyond_the_first_seven_digits(
+    hass: HomeAssistant, builder: FakeDeviceBuilder, marsrelay: GitRepo
+) -> None:
+    device = linked_device(hass, domain="mqtt")
+    latest = marsrelay.latest_commit()
+    reported = latest[:9] + ("1" if latest[9] == "0" else "0")
+    sensor = add_sensor(hass, device, reported)
+    await set_up(hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url))
+
+    state = _state(hass)
+    assert state.state == STATE_ON
+    assert state.attributes["installed_version"] == f"2026.10.1 (marsrelay {reported})"
+    assert state.attributes["latest_version"] == f"2026.10.1 (marsrelay {latest[:10]})"
+    assert state.attributes["release_summary"] == f"marsrelay {reported} → {latest[:10]}"
+
+
+def _private_repository(monkeypatch: pytest.MonkeyPatch, local_url: str) -> str:
+    """Redirect a private repository URL to a local test remote."""
+    private = "https://deploy:password@git.example/team/private.git?token=secret"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{local_url}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", private)
+    return private
+
+
+async def test_a_sensor_outage_restores_the_seed_and_warns_once_until_recovery(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    private = _private_repository(monkeypatch, marsrelay.url)
+    builder.files[CONFIGURATION] = _config_at(private, "main")
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, None)
+
+    def warnings() -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelname == "WARNING" and "Installed Git Sensor" in record.getMessage()
+        ]
+
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, private, "main")
+    )
+    assert _state(hass).state == STATE_OFF
+    assert len(warnings()) == 1
+    assert "private" in warnings()[0] and "host-node" in warnings()[0]
+    diagnostics = await get_diagnostics_for_config_entry(hass, hass_client, entry)
+    for secret in ("deploy", "password", "token=secret"):
+        assert secret not in warnings()[0] and secret not in json.dumps(diagnostics)
+
+    for invalid in (STATE_UNKNOWN, STATE_UNAVAILABLE, "v1.2", ""):
+        hass.states.async_set(sensor.entity_id, invalid, {"commit": "deadbee"})
+        await hass.async_block_till_done()
+        assert _state(hass).state == STATE_OFF
+    await tick(hass, freezer, 30.1)
+    assert len(warnings()) == 1
+
+    hass.states.async_set(sensor.entity_id, "deadbee")
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_ON
+    hass.states.async_remove(sensor.entity_id)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+    assert len(warnings()) == 2
+
+    hass.states.async_set(sensor.entity_id, "deadbee")
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.states.async_set(sensor.entity_id, STATE_UNKNOWN)
+    await hass.async_block_till_done()
+    assert len(warnings()) == 2
+
+
+async def test_firmware_follows_a_renamed_sensor_before_and_after_reload(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "deadbee")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url)
+    )
+    latest = marsrelay.latest_commit()
+    renamed = entity_registry.async_update_entity(
+        sensor.entity_id, new_entity_id="sensor.installed_commit"
+    )
+    hass.states.async_set(renamed.entity_id, latest)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+
+    hass.states.async_set(renamed.entity_id, "abc1234")
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+    hass.states.async_set(sensor.entity_id, latest)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+    hass.states.async_set(renamed.entity_id, latest)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+
+
+async def test_only_the_original_sensor_can_restore_a_removed_selection(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "deadbee")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url)
+    )
+    assert _state(hass).state == STATE_ON
+
+    entity_registry.async_remove(sensor.entity_id)
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+    assert hass.states.is_state(sensor.entity_id, "deadbee")
+
+    hass.states.async_remove(sensor.entity_id)
+    replacement = add_sensor(hass, device, "abc1234", "replacement")
+    assert replacement.entity_id == sensor.entity_id and replacement.id != sensor.id
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    entity_registry.async_update_entity(replacement.entity_id, name="Git commit")
+    hass.states.async_set(replacement.entity_id, "c0ffee0")
+    await hass.async_block_till_done()
+    assert _state(hass).state == STATE_OFF
+
+    # Home Assistant restores the original registry entry under a free entity ID.
+    restored = add_sensor(hass, device, "abcdef0")
+    assert restored.id == sensor.id and restored.entity_id != sensor.entity_id
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abcdef0)"
+
+
+async def test_a_moved_or_disabled_sensor_falls_back_until_eligible_again(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    entity_registry: er.EntityRegistry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    device = linked_device(hass, domain="mqtt")
+    other = linked_device(hass, domain="mqtt")
+    sensor = add_sensor(hass, device, "deadbee")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url)
+    )
+    warning = "Installed Git Sensor for marsrelay"
+    seed = f"2026.10.1 (marsrelay {marsrelay.latest_commit()[:7]})"
+
+    entity_registry.async_update_entity(sensor.entity_id, device_id=other.id)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == seed
+    assert caplog.text.count(warning) == 1
+    hass.states.async_set(sensor.entity_id, "abc1234")
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == seed
+    assert caplog.text.count(warning) == 1
+
+    entity_registry.async_update_entity(sensor.entity_id, device_id=device.id)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+    entity_registry.async_update_entity(sensor.entity_id, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == seed
+    assert caplog.text.count(warning) == 2
+    entity_registry.async_update_entity(sensor.entity_id, disabled_by=None)
+    await hass.async_block_till_done()
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay abc1234)"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    entity_registry.async_update_entity(sensor.entity_id, device_id=other.id)
+    await hass.async_block_till_done()
+    assert caplog.text.count(warning) == 2
 
 
 async def test_a_push_is_offered_as_an_update_at_the_next_30_minute_poll(
@@ -208,6 +448,31 @@ async def test_the_yaml_and_its_includes_are_read_from_the_device_builder_but_ne
     assert "!secret private_repo" in caplog.text
 
 
+async def test_discovery_and_remote_warnings_omit_repository_credentials(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    private = _private_repository(monkeypatch, (tmp_path / "gone").as_uri())
+    builder.files[CONFIGURATION] = f"""
+external_components:
+  - source: {{type: git, url: '{private}'}}
+  - source: {{type: git, url: '{private}', ref: !secret private_ref}}
+  - source: {{type: git, url: {{password: deploy}}}}
+"""
+    await set_up(hass, builder)
+
+    warnings = "\n".join(
+        record.getMessage() for record in caplog.records if record.levelname == "WARNING"
+    )
+    assert "flow-style" in warnings and "!secret private_ref" in warnings
+    assert "missing or invalid URL" in warnings
+    assert "cannot ask the remote" in warnings and "private.git" in warnings
+    assert all(secret not in warnings for secret in ("deploy", "password", "token=secret"))
+
+
 def _config_at(url: str, ref: str) -> str:
     """A Tracked Config with one external component from *url* at *ref*."""
     return (
@@ -304,7 +569,7 @@ async def test_a_yaml_that_cannot_be_parsed_fails_the_git_poll_with_a_translated
 ) -> None:
     entry = await set_up(hass, builder)
     git = entry.runtime_data.git_coordinator
-    builder.files[CONFIGURATION] = "external_components: [\n"
+    builder.files[CONFIGURATION] = "external_components: [https://user:password@git.example/x\n"
 
     await git.async_refresh()
 
@@ -314,6 +579,7 @@ async def test_a_yaml_that_cannot_be_parsed_fails_the_git_poll_with_a_translated
     assert git.last_exception.translation_placeholders is not None
     assert git.last_exception.translation_placeholders["configuration"] == CONFIGURATION
     assert git.last_exception.translation_placeholders["error"]
+    assert "password" not in git.last_exception.translation_placeholders["error"]
 
 
 async def test_a_configuration_the_device_builder_no_longer_has_fails_the_git_poll_translated(
