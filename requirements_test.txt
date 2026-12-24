@@ -1,6 +1,6 @@
 # Pinned tools CI installs; Dependabot keeps them current.
 pytest-homeassistant-custom-component==0.13.375
 pytest-cov==7.1.0
-mypy==2.4.1
-types-PyYAML==6.0.12.20261206
-ruff==0.17.7
+mypy==2.5.0
+types-PyYAML==6.0.12.20261220
+ruff==0.17.8
