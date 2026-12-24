@@ -22,7 +22,7 @@ from git_repo import GitRepo
 def _allow_sockets(socket_enabled: None) -> None:
     """Let tests reach the fake Device Builder on 127.0.0.1.
 
-    pytest-homeassistant-custom-component blocks sockets in every test.
+    pytest-homeassistant blocks sockets in every test.
     """
 
 

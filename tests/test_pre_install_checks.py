@@ -16,15 +16,13 @@ from homeassistant.const import STATE_OFF
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.esphome_git_updates.const import DOMAIN
 from fake_device_builder import FakeDeviceBuilder, install_transcript, serve, server_info
 from git_repo import GitRepo
 from stored_record import record_an_install
 from tracked_config import CONFIGURATION, ENTITY_ID, OTA, install, press_install, set_up, tick
-
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
 def _config(marsrelay: GitRepo, *, ota: str = OTA, refresh: str | None = "always") -> str:
