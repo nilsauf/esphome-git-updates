@@ -1,5 +1,7 @@
 # Pinned tools CI installs; Dependabot keeps them current.
 pytest-homeassistant-custom-component==0.13.375
+# The Home Assistant pytest fixture patches habluetooth.util.recover_adapter, removed in 10.
+habluetooth<10
 pytest-cov==7.1.0
 mypy==2.5.0
 types-PyYAML==6.0.12.20261220
