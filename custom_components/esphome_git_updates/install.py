@@ -192,10 +192,12 @@ class InstallRunner:
         configuration: str,
         session: Session,
         bookkeeping: InstallBookkeeping,
+        on_written: Callable[[tuple[YamlRewrite, ...]], Awaitable[None]] | None = None,
     ) -> None:
         self._configuration = configuration
         self._session = session
         self._bookkeeping = bookkeeping
+        self._on_written = on_written
 
     async def run(
         self, plan: InstallPlan, on_percentage: Callable[[int], None]
@@ -238,6 +240,17 @@ class InstallRunner:
             await self._bookkeeping.async_clear_active_install()
             return OutcomeUnknown()
 
+    async def _write(self, client: DeviceBuilderClient, rewrites: tuple[YamlRewrite, ...]) -> None:
+        """Report accepted writes before starting any jobs, even if a later file fails."""
+        written: list[YamlRewrite] = []
+        try:
+            for rewrite in rewrites:
+                await client.update_config(rewrite.file, rewrite.content, expected=rewrite.expected)
+                written.append(rewrite)
+        finally:
+            if written and self._on_written is not None:
+                await self._on_written(tuple(written))
+
     async def _follow(
         self,
         plan: InstallPlan,
@@ -254,10 +267,7 @@ class InstallRunner:
         try:
             async with self._session.connect(DRIFT_NAME, long_running=True) as client:
                 log.stage = UPDATE_YAML
-                for rewrite in plan.rewrites:
-                    await client.update_config(
-                        rewrite.file, rewrite.content, expected=rewrite.expected
-                    )
+                await self._write(client, plan.rewrites)
                 # The first job's output names its stage; until then, it is the first.
                 log.stage = first_stage
                 result = await start(client, observer)

@@ -13,6 +13,7 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant, State
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 
 from custom_components.esphome_git_updates.const import DOMAIN
@@ -26,6 +27,7 @@ from tracked_config import (
     add_sensor,
     install,
     linked_device,
+    press_install,
     sensor_options,
     set_up,
     tick,
@@ -141,6 +143,44 @@ async def test_the_sensor_survives_writing_a_version_tag_and_reloading(
     hass.states.async_set(sensor.entity_id, "v1.4")
     await hass.async_block_till_done()
     assert _state(hass).state == STATE_OFF
+
+
+@pytest.mark.parametrize(("ref", "reload"), [(None, True), ("v1.2", True), ("v1.2", False)])
+async def test_an_install_protects_the_tag_it_writes_even_before_the_next_git_poll(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+    ref: str | None,
+    reload: bool,
+) -> None:
+    if ref:
+        builder.files[CONFIGURATION] = _with_ref(marsrelay.url, ref)
+    marsrelay.tag("v1.2")
+    marsrelay.push()
+    marsrelay.tag("v1.4")
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "v1.2")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, ref)
+    )
+    await install(hass, builder, "install_clean_success")
+    assert builder.files[CONFIGURATION] == _with_ref(marsrelay.url, "v1.4")
+
+    hass.states.async_set(sensor.entity_id, "v2.0")
+    marsrelay.path.rename(marsrelay.path.with_name("offline"))
+    builder.transcript = [server_info(esphome_version="2026.11.0")]
+    if reload:
+        assert await hass.config_entries.async_reload(entry.entry_id)
+    else:
+        await tick(hass, freezer, 5.1)
+    assert _state(hass).attributes["release_summary"] == "ESPHome 2026.10.1 → 2026.11.0"
+    with pytest.raises(HomeAssistantError) as error:
+        await press_install(hass)
+    assert error.value.translation_key == "install_refused_downgrade"
+    assert all(value in str(error.value) for value in ("marsrelay", "v2.0", "v1.4"))
+    assert builder.writes == [CONFIGURATION]
+    assert builder.mismatches == []
 
 
 @pytest.fixture

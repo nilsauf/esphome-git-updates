@@ -38,6 +38,10 @@ class SensorSelections:
         """The sensor to read or preselect for this Git Source."""
         return self._saved.get(self._selection(source, expected).saved)
 
+    def confirmed_tag(self, source: GitSource) -> bool:
+        """Whether the saved choice confirms this exact ref follows versions."""
+        return source.kind is RefKind.TAG and self._tag_key(source) in self._saved
+
     def options_for(
         self,
         picked: Mapping[GitSource, str],
@@ -52,14 +56,20 @@ class SensorSelections:
         }
 
     def after_poll(self, formats: Mapping[GitSource, SensorFormat]) -> dict[str, str]:
-        """Remember the exact Tag Ref once the remote confirms it follows versions."""
+        """Remember the exact Tag Ref until a branch takes its name."""
         updated = dict(self._saved)
         for source, expected in formats.items():
             if expected is SensorFormat.VERSION:
                 choice = self._selection(source, expected)
                 if choice.saved != choice.preferred and choice.saved in updated:
                     updated[choice.preferred] = updated.pop(choice.saved)
+            elif expected is SensorFormat.COMMIT and self.confirmed_tag(source):
+                del updated[self._tag_key(source)]
         return updated
+
+    @staticmethod
+    def _tag_key(source: GitSource) -> str:
+        return f"{_digest(source.url)}@{source.ref}"
 
     def _selection(self, source: GitSource, expected: SensorFormat) -> _Selection:
         exact = _digest(f"{source.url}\0{source.ref or ''}")
@@ -67,7 +77,7 @@ class SensorSelections:
             return _Selection(exact, exact)
 
         repository = _digest(source.url)
-        confirmed = f"{repository}@{source.ref}"
+        confirmed = self._tag_key(source)
         keys: tuple[str, ...]
         if expected is SensorFormat.EITHER:
             # A version-shaped branch must never inherit a different ref's choice.

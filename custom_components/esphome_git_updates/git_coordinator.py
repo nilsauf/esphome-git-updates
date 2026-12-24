@@ -20,7 +20,7 @@ from .following import FollowedSources, Refusal, Snapshot
 from .git_remote import LsRemote
 from .git_sources import Discovery, DiscoveryError, Reader, discover_git_sources
 from .github import GitHub
-from .install import InstallPlan
+from .install import InstallPlan, YamlRewrite
 from .installed_record import InstalledRecord
 from .linked_device import InstalledGitSensors
 from .options import CONF_INSTALLED_GIT_SENSORS, Options
@@ -92,6 +92,7 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
             record,
             lambda: entry.title,
             self._sensors.read,
+            self._sensors.confirmed_tag,
         )
 
     @callback
@@ -200,8 +201,16 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
         self._remember_tag_sensors(snapshot)
         return snapshot
 
+    async def async_yaml_written(self, written: tuple[YamlRewrite, ...]) -> None:
+        """Keep the sensor choices for the tags written, even if the build fails."""
+        snapshot = await self._followed.async_yaml_written(
+            self.config_entry.data[CONF_CONFIGURATION], written
+        )
+        self._remember_tag_sensors(snapshot)
+        self.async_set_updated_data(snapshot)
+
     def _remember_tag_sensors(self, snapshot: Snapshot) -> None:
-        """Only once a remote identifies a Tag Ref can its sensor follow tag upgrades."""
+        """Remember the exact Tag Refs identified by Git or written by an Install."""
         entry = self.config_entry
         saved = Options.of(entry.options).installed_git_sensors
         if not saved:

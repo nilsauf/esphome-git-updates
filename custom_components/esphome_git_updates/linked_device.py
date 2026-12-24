@@ -97,6 +97,10 @@ class InstalledGitSensors:
     def _state_changed(self, event: Event[EventStateChangedData]) -> None:
         self._changed()
 
+    def confirmed_tag(self, source: GitSource) -> bool:
+        """Whether this exact Tag Ref has a confirmed choice."""
+        return self._selections.confirmed_tag(source)
+
     def read(self, source: GitSource, expected: SensorFormat) -> str | None:
         """None without a selection, an empty state if the sensor cannot be read."""
         registry_id = self._selections.registry_id(source, expected)

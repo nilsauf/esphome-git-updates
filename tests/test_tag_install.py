@@ -84,13 +84,13 @@ def _moved(url: str, old: str, new: str) -> str:
     return _config(url, old).replace(f"ref:  {old}", f"ref:  {new}")
 
 
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("branch", [None, "v1.5.0", "v1.6.0"])
 async def test_an_outage_keeps_the_downgrade_guard_only_for_the_confirmed_tag(
     hass: HomeAssistant,
     builder: FakeDeviceBuilder,
     marsrelay: GitRepo,
     freezer: FrozenDateTimeFactory,
-    changed: bool,
+    branch: str | None,
 ) -> None:
     device = linked_device(hass, sw_version="2026.9.0")
     sensor = add_sensor(hass, device, "v2.0")
@@ -101,19 +101,57 @@ async def test_an_outage_keeps_the_downgrade_guard_only_for_the_confirmed_tag(
     builder.files[CONFIGURATION] = _config(marsrelay.url, "v1.5.0")
     await tick(hass, freezer, 30.1)
 
-    if changed:
-        marsrelay.push("v1.6.0")
-        builder.files[CONFIGURATION] = _config(marsrelay.url, "v1.6.0") + "    refresh: always\n"
+    if branch:
+        marsrelay.push(branch)
+        builder.files[CONFIGURATION] = _config(marsrelay.url, branch) + "    refresh: always\n"
+        if branch == "v1.5.0":
+            # A confirmed branch supersedes an earlier tag of the same name.
+            await tick(hass, freezer, 30.1)
     marsrelay.path.rename(marsrelay.path.with_name("offline"))
     assert await hass.config_entries.async_reload(entry.entry_id)
 
-    if changed:
+    if branch:
         await install(hass, builder, "install_clean_success")
         assert builder.writes == []
     else:
         with pytest.raises(HomeAssistantError) as error:
             await press_install(hass)
         assert error.value.translation_key == "install_refused_downgrade"
+
+
+@pytest.mark.parametrize("was_branch", [False, True])
+async def test_a_confirmed_tag_treats_a_numeric_reading_as_a_version_after_an_offline_reload(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    freezer: FrozenDateTimeFactory,
+    was_branch: bool,
+) -> None:
+    ref = "v20261221"
+    if was_branch:
+        marsrelay.push(ref)
+    else:
+        marsrelay.tag(ref)
+    builder.files[CONFIGURATION] = _config(marsrelay.url, ref) + "    refresh: always\n"
+    device = linked_device(hass, sw_version="2026.9.0")
+    sensor = add_sensor(hass, device, "20261222")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, ref)
+    )
+    if was_branch:
+        marsrelay.rename_branch("retired")
+        marsrelay.tag(ref)
+        await tick(hass, freezer, 30.1)
+
+    marsrelay.path.rename(marsrelay.path.with_name("offline"))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    with pytest.raises(HomeAssistantError) as error:
+        await press_install(hass)
+    assert error.value.translation_key == "install_refused_downgrade"
+    assert all(value in str(error.value) for value in ("marsrelay", "20261222", ref))
+    assert builder.writes == []
+    assert builder.mismatches == []
+    assert builder.followed == []
 
 
 @pytest.mark.usefixtures("on_github")
@@ -234,8 +272,12 @@ async def test_a_yaml_edited_since_the_pre_install_read_fails_the_install_before
     builder: FakeDeviceBuilder,
     marsrelay: GitRepo,
 ) -> None:
-    await set_up(hass, builder)
-    edited = _config(marsrelay.url, "v1.4.0") + "logger:\n"
+    device = linked_device(hass)
+    sensor = add_sensor(hass, device, "v1.4.0")
+    entry = await set_up(
+        hass, builder, device_id=device.id, options=sensor_options(sensor, marsrelay.url, "v1.4.0")
+    )
+    edited = _config(marsrelay.url, "v1.5.0") + "    refresh: always\n"
 
     def edit(path: str) -> None:
         builder.files[path] = edited
@@ -260,6 +302,15 @@ async def test_a_yaml_edited_since_the_pre_install_read_fails_the_install_before
     assert state.state == STATE_ON
     assert state.attributes["installed_version"] == "2026.10.1 (marsrelay v1.4.0)"
 
+    # A branch with the rejected rewrite's name cannot inherit the tag's sensor.
+    marsrelay.push("v1.5.0")
+    marsrelay.path.rename(marsrelay.path.with_name("offline"))
+    hass.states.async_set(sensor.entity_id, "v2.0")
+    builder.transcript = [server_info(esphome_version="2026.11.0")]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await install(hass, builder, "install_clean_success")
+    assert builder.writes == []
+
 
 async def test_a_failed_compile_keeps_the_rewritten_yaml_and_a_retry_does_not_rewrite_it(
     hass: HomeAssistant,
@@ -281,6 +332,41 @@ async def test_a_failed_compile_keeps_the_rewritten_yaml_and_a_retry_does_not_re
 
     assert builder.writes == [CONFIGURATION]
     assert builder.files[CONFIGURATION] == _moved(marsrelay.url, "v1.4.0", "v1.5.0")
+    assert _state(hass).state == STATE_OFF
+    assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay v1.5.0)"
+
+
+@pytest.mark.usefixtures("on_github")
+async def test_a_failed_install_keeps_offering_the_release_through_git_and_github_outages(
+    hass: HomeAssistant,
+    builder: FakeDeviceBuilder,
+    marsrelay: GitRepo,
+    fake_github: FakeGitHub,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    marsrelay.push()
+    marsrelay.tag("v1.6.0")
+    fake_github.release("nilsauf/marsrelay", "v1.5.0")
+    builder.files[CONFIGURATION] = _config(GITHUB_URL, "v1.4.0")
+    await set_up(hass, builder)
+    with pytest.raises(HomeAssistantError, match='failed in stage "compile"'):
+        await install(hass, builder, "install_compile_failed")
+    assert builder.files[CONFIGURATION] == _moved(GITHUB_URL, "v1.4.0", "v1.5.0")
+
+    offline = marsrelay.path.rename(marsrelay.path.with_name("offline"))
+    fake_github.failure = 503
+    await tick(hass, freezer, 30.1)
+    assert _state(hass).attributes["latest_version"] == "2026.10.1 (marsrelay v1.5.0)"
+
+    offline.rename(marsrelay.path)
+    await tick(hass, freezer, 30.1)
+    state = _state(hass)
+    assert state.state == STATE_ON
+    assert state.attributes["installed_version"] == "2026.10.1 (marsrelay v1.4.0)"
+    assert state.attributes["latest_version"] == "2026.10.1 (marsrelay v1.5.0)"
+
+    await install(hass, builder, "install_clean_success")
+    assert builder.writes == [CONFIGURATION]
     assert _state(hass).state == STATE_OFF
     assert _state(hass).attributes["installed_version"] == "2026.10.1 (marsrelay v1.5.0)"
 

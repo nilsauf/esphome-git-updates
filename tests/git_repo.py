@@ -35,6 +35,10 @@ class GitRepo:
         self._git("tag", "--force", name)
         return self.latest_commit("HEAD")
 
+    def rename_branch(self, name: str) -> None:
+        """Rename the current branch so its old name can become a Tag Ref."""
+        self._git("branch", "-m", name)
+
     def latest_commit(self, ref: str = "main") -> str:
         return self._git("rev-parse", ref)
 

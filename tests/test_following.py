@@ -711,6 +711,25 @@ async def test_an_unreachable_new_branch_cannot_inherit_the_previous_refs_versio
     assert tracked.shown() == (ShownSource("marsrelay", "deadbee", "c2"),)
 
 
+async def test_a_changed_ref_can_use_the_last_release_only_once_git_confirms_it() -> None:
+    tracked = InMemoryTrackedConfig()
+    tracked.remote.tag(URL, "v1.0", "c0")
+    tracked.remote.tag(URL, "v1.1", "c1")
+    tracked.remote.tag(URL, "v1.2", "c2")
+    release = tracked.github.release(URL, "v1.2")
+    await tracked.poll(on_ref("v1.0"))
+
+    tracked.remote.failing.add(URL)
+    tracked.github.failing.add(URL)
+    snapshot = await tracked.poll(on_ref("v1.1"))
+    assert tracked.shown() == ()
+    assert plan(snapshot).rewrites == ()
+
+    tracked.remote.failing.clear()
+    await tracked.poll()
+    assert tracked.shown() == (versions("v1.0", "v1.2", release),)
+
+
 async def test_an_unset_ref_that_switched_to_versions_keeps_them_while_its_remote_fails() -> None:
     tracked = InMemoryTrackedConfig()
     tracked.remote.branch(URL, "main", "c1")

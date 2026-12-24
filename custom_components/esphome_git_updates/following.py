@@ -40,6 +40,7 @@ from .git_sources import (
     RefKind,
     RefLocation,
     SensorFormat,
+    discover_git_sources,
     is_commit_hash,
     rewritten,
     without_userinfo,
@@ -105,10 +106,12 @@ class InstalledVersions:
         self,
         record: InstalledRecord,
         read_sensor: Callable[[GitSource, SensorFormat], str | None],
+        confirmed_tag: Callable[[GitSource], bool],
         outages: _Outages,
     ) -> None:
         self._record = record
         self._read_sensor = read_sensor
+        self._confirmed_tag = confirmed_tag
         self._outages = outages
 
     def installed_commit(self, source: GitSource, latest: str) -> str | None:
@@ -124,7 +127,9 @@ class InstalledVersions:
         return _InstalledTag(tag, reported is not None)
 
     def unresolved_format(self, source: GitSource) -> SensorFormat:
-        """A recorded commit identifies a version-shaped branch after restart."""
+        """A confirmed Tag Ref can have an older commit from a same-named branch."""
+        if self._confirmed_tag(source):
+            return SensorFormat.VERSION
         if source.kind is RefKind.TAG and self._record.installed_commit(source.key) is not None:
             return SensorFormat.COMMIT
         return source.initial_sensor_format
@@ -396,10 +401,10 @@ class Snapshot:
                 for location in locations:
                     moves.setdefault(location.file, []).append((location, planned))
             elif source.ref is not None:
-                # A numeric commit prefix can look like a version. Only an
-                # unambiguous reading can establish a downgrade during an outage.
+                # A numeric commit prefix can look like a version until the
+                # remote has confirmed what this exact ref follows.
                 reported = self.record.reading(source, expected)
-                if reported and is_commit_hash(reported):
+                if expected is SensorFormat.EITHER and reported and is_commit_hash(reported):
                     continue
                 planned = source.ref
             else:
@@ -515,12 +520,15 @@ class FollowedSources:
         record: InstalledRecord,
         title: Callable[[], str],
         read_sensor: Callable[[GitSource, SensorFormat], str | None],
+        confirmed_tag: Callable[[GitSource], bool] = lambda source: False,
     ) -> None:
         self._remote = remote
         self._github = github
         self._record = record
         self._sensor_outages = _Outages(title)
-        self._installed = InstalledVersions(record, read_sensor, self._sensor_outages)
+        self._installed = InstalledVersions(
+            record, read_sensor, confirmed_tag, self._sensor_outages
+        )
         self._last = _nothing_polled(self._installed)
         # Each repository's Releases at GitHub's last answer, by url.
         self._answers: dict[str, tuple[Release, ...]] = {}
@@ -596,6 +604,37 @@ class FollowedSources:
             self._compare_outages.recovered(_COMPARE, "GitHub answers again")
         return arrived
 
+    async def async_yaml_written(
+        self, configuration: str, written: tuple[YamlRewrite, ...]
+    ) -> Snapshot:
+        """Carry the last poll's answers forward to the exact tags an Install wrote.
+
+        Rediscover from the text in memory so ref locations also reflect insertions
+        and length changes. Only acknowledged writes can move a Source without Git.
+        """
+        files = dict(self._last.files)
+        for rewrite in written:
+            if files.get(rewrite.file) == rewrite.expected:
+                files[rewrite.file] = rewrite.content
+
+        async def read(path: str) -> str:
+            return files[path]
+
+        discovery = await discover_git_sources(configuration, read)
+        previous = self._last.followed
+        followed = {}
+        for source in discovery.sources:
+            known = previous.get(source.key) or previous.get(source.url)
+            if known is not None:
+                followed[known.key] = replace(known, source=source)
+        self._last = replace(
+            self._last,
+            sources=discovery.sources,
+            files=MappingProxyType(files),
+            followed=MappingProxyType(followed),
+        )
+        return self._last
+
     def shown(self) -> tuple[ShownSource, ...]:
         """Each Followed Source, installed against latest, as the entity shows it, with
         the commits GitHub listed for its change."""
@@ -622,6 +661,7 @@ class FollowedSources:
             return_exceptions=True,
         )
         followed: dict[str, _FollowedSource] = {}
+        unresolved: set[str] = set()
         for source, result in zip(discovery.sources, results, strict=True):
             if isinstance(result, GitRemoteError):
                 # A changed ref could name a branch, even if it looks like a version.
@@ -630,6 +670,8 @@ class FollowedSources:
                     versions = previous.get(source.url)
                     if versions is not None and versions.source.ref == source.ref:
                         kept = versions
+                    else:
+                        unresolved.add(source.url)
                 self._remote_outages.failed(source.key, _remote_failure(kept), source.name, result)
                 if kept is not None:
                     followed[kept.key] = replace(kept, source=source)
@@ -642,7 +684,7 @@ class FollowedSources:
         self._sensor_outages.keep_only(
             key for source in discovery.sources for key in (source.url, source.key)
         )
-        followed = await self._with_releases(followed)
+        followed = await self._with_releases(followed, unresolved)
         await self._seed(discovery, followed)
         # Only a Source following Latest Commit can be built stale: a Pinned Ref
         # never moves, and a changed tag is a new `url@ref` in ESPHome's clone
@@ -688,15 +730,16 @@ class FollowedSources:
         return _VersionFollowingSource(source, _version_tags(remote.tags))
 
     async def _with_releases(
-        self, followed: dict[str, _FollowedSource]
+        self, followed: dict[str, _FollowedSource], unresolved: set[str]
     ) -> dict[str, _FollowedSource]:
-        """*followed*, each Source following versions with its repository's Releases at
-        GitHub's last answer; the answers for any other repository are forgotten."""
+        """Keep the last answer while a changed ref awaits Git, but only use it
+        for a Source known to follow versions."""
         urls = [each.key for each in _following_versions(followed.values())]
         results = await asyncio.gather(
             *(self._github.releases(url) for url in urls), return_exceptions=True
         )
-        answers = {url: self._answers[url] for url in urls if url in self._answers}
+        keep = unresolved.union(urls)
+        answers = {url: self._answers[url] for url in keep if url in self._answers}
         for url, result in zip(urls, results, strict=True):
             if isinstance(result, GitHubError):
                 self._releases_outages.failed(
@@ -713,7 +756,7 @@ class FollowedSources:
                 )
                 answers[url] = result
         self._answers = answers
-        self._releases_outages.keep_only(urls)
+        self._releases_outages.keep_only(keep)
         return {
             key: (
                 replace(each, releases=answers.get(each.key))
