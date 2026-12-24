@@ -6,7 +6,6 @@ which the integration backs with the Device Builder's `devices/get_config`.
 
 from __future__ import annotations
 
-import hashlib
 import posixpath
 import re
 from collections import Counter
@@ -132,37 +131,11 @@ class GitSource:
         return f"{self.url}@{self.ref or 'HEAD'}"
 
     @property
-    def sensor_key(self) -> str:
-        """Identify the exact ref until the remote distinguishes tags from branches.
-
-        Keep the URL, which may contain credentials, out of the entry's options.
-        """
-        return hashlib.sha256(f"{self.url}\0{self.ref or ''}".encode()).hexdigest()
-
-    @property
     def initial_sensor_format(self) -> SensorFormat:
         """A version-shaped name could be a branch until the remote answers."""
         if self.kind is RefKind.TAG or (self.kind is RefKind.UNSET and self.written_at):
             return SensorFormat.EITHER
         return SensorFormat.COMMIT
-
-    def sensor_keys(self, expected: SensorFormat) -> tuple[str, ...]:
-        """Selection keys in preference order, with the key for new choices first.
-
-        A confirmed Tag Ref carries a choice across versions. On first discovery
-        that choice may still belong to the exact ref picked in setup, or to the
-        Unset Ref that gained its first tag. A branch only matches its own ref.
-        """
-        if self.kind is not RefKind.TAG or expected is SensorFormat.COMMIT:
-            return (self.sensor_key,)
-        tags = hashlib.sha256(self.url.encode()).hexdigest()
-        # Remember the exact confirmed tag across restarts. A different ref
-        # can use the repository-wide choice only after Git confirms a tag.
-        confirmed = f"{tags}@{self.ref}"
-        if expected is SensorFormat.EITHER:
-            return self.sensor_key, confirmed
-        unset = hashlib.sha256(f"{self.url}\0".encode()).hexdigest()
-        return confirmed, tags, self.sensor_key, unset
 
 
 class OtaStatus(Enum):

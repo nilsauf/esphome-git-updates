@@ -18,13 +18,14 @@ from .coordinator import EsphomeGitUpdatesConfigEntry
 from .device_builder import CommandFailed, DeviceBuilderClient
 from .following import FollowedSources, Refusal, Snapshot
 from .git_remote import LsRemote
-from .git_sources import Discovery, DiscoveryError, Reader, SensorFormat, discover_git_sources
+from .git_sources import Discovery, DiscoveryError, Reader, discover_git_sources
 from .github import GitHub
 from .install import InstallPlan
 from .installed_record import InstalledRecord
 from .linked_device import InstalledGitSensors
 from .options import CONF_INSTALLED_GIT_SENSORS, Options
 from .pre_install import PreInstallIssues
+from .sensor_selections import SensorSelections
 from .versions import ShownSource
 
 _LOGGER = logging.getLogger(__name__)
@@ -90,17 +91,13 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
             ),
             record,
             lambda: entry.title,
-            self._read_sensor,
+            self._sensors.read,
         )
 
     @callback
     def async_select_sensors(self, selections: Mapping[str, str]) -> None:
-        """Apply the choices and index confirmed Tag Refs by repository."""
-        self._tag_keys = {key.partition("@")[0]: key for key in selections if "@" in key}
-        self._sensors.async_select(selections)
-
-    def _read_sensor(self, key: str) -> str | None:
-        return self._sensors.read(self._tag_keys.get(key, key))
+        """Apply the new Installed Git Sensor choices immediately."""
+        self._sensors.async_select(SensorSelections(selections))
 
     async def _async_update_data(self) -> Snapshot:
         return await self._async_poll_now()
@@ -209,15 +206,7 @@ class GitSourcesCoordinator(DataUpdateCoordinator[Snapshot]):
         saved = Options.of(entry.options).installed_git_sensors
         if not saved:
             return
-        selections = dict(saved)
-        for source, expected in snapshot.sensor_formats().items():
-            if expected is SensorFormat.VERSION:
-                key, *previous = source.sensor_keys(expected)
-                for candidate in previous:
-                    old = self._tag_keys.get(candidate, candidate)
-                    if old in selections:
-                        selections[key] = selections.pop(old)
-                        break
+        selections = SensorSelections(saved).after_poll(snapshot.sensor_formats())
         if selections != saved:
             self.hass.config_entries.async_update_entry(
                 entry, options={**entry.options, CONF_INSTALLED_GIT_SENSORS: selections}

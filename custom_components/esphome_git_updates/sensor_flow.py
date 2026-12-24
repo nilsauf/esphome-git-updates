@@ -15,6 +15,7 @@ from homeassistant.helpers.translation import async_get_translations
 from .const import DOMAIN
 from .git_sources import GitSource, SensorFormat, without_userinfo
 from .linked_device import eligible_sensors
+from .sensor_selections import SensorSelections
 
 
 class SensorFlow(ConfigEntryBaseFlow):
@@ -41,20 +42,12 @@ class SensorFlow(ConfigEntryBaseFlow):
             f"{index}. {without_userinfo(source.url)} @ {source.ref or unset}": source
             for index, source in enumerate(sources, 1)
         }
-        # A previously confirmed Tag Ref still has its repository-wide choice
-        # after a restart while the remote is unavailable.
-        self._keys: dict[GitSource, str] = {}
-        for source, expected in sources.items():
-            keys = source.sensor_keys(expected)
-            self._keys[source] = next(
-                (key for key in keys if selections and key in selections), keys[0]
-            )
+        self._selections = SensorSelections(selections or {})
         registry = er.async_get(self.hass)
         self._picked = {
             label: sensor
             for label, source in self._sources.items()
-            if selections
-            and (saved := selections.get(self._keys[source]))
+            if (saved := self._selections.registry_id(source, sources[source]))
             and (sensor := registry.async_get(saved)) is not None
             and sensor.id == saved
         }
@@ -134,6 +127,5 @@ class SensorFlow(ConfigEntryBaseFlow):
         eligible = {entry.id for entry in sensors.values()}
         if any(sensor.id not in eligible for sensor in self._picked.values()):
             return self._sensor_form(sensors, {"base": "ineligible_sensor"})
-        return self._finish_sensors(
-            {self._keys[self._sources[key]]: sensor.id for key, sensor in self._picked.items()}
-        )
+        picked = {self._sources[key]: sensor.id for key, sensor in self._picked.items()}
+        return self._finish_sensors(self._selections.options_for(picked, self._formats))

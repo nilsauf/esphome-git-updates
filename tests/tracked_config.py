@@ -22,6 +22,7 @@ from pytest_homeassistant.common import (
 from custom_components.esphome_git_updates.const import DOMAIN
 from custom_components.esphome_git_updates.git_sources import GitSource
 from custom_components.esphome_git_updates.options import CONF_INSTALLED_GIT_SENSORS
+from custom_components.esphome_git_updates.sensor_selections import SensorSelections
 from fake_device_builder import FakeDeviceBuilder, install_transcript
 
 ENTITY_ID = "update.host_node_firmware"
@@ -61,7 +62,8 @@ def sensor_options(
     sensor: er.RegistryEntry, url: str, ref: str | None = None
 ) -> dict[str, dict[str, str]]:
     """Options for an entry with one Installed Git Sensor selected during setup."""
-    return {CONF_INSTALLED_GIT_SENSORS: {GitSource("", url, ref).sensor_key: sensor.id}}
+    selected = SensorSelections({}).options_for({GitSource("", url, ref): sensor.id})
+    return {CONF_INSTALLED_GIT_SENSORS: selected}
 
 
 async def set_up(

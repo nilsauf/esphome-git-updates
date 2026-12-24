@@ -104,7 +104,7 @@ class InstalledVersions:
     def __init__(
         self,
         record: InstalledRecord,
-        read_sensor: Callable[[str], str | None],
+        read_sensor: Callable[[GitSource, SensorFormat], str | None],
         outages: _Outages,
     ) -> None:
         self._record = record
@@ -131,10 +131,7 @@ class InstalledVersions:
 
     def reading(self, source: GitSource, expected: SensorFormat) -> str | None:
         """A usable Installed Git Sensor reading for what this Source follows."""
-        state = None
-        for key in source.sensor_keys(expected):
-            if (state := self._read_sensor(key)) is not None:
-                break
+        state = self._read_sensor(source, expected)
         # A continuous outage can span the first tag written for an Unset Ref.
         warning = (
             source.url if expected is not SensorFormat.COMMIT or source.ref is None else source.key
@@ -517,7 +514,7 @@ class FollowedSources:
         github: GitHub,
         record: InstalledRecord,
         title: Callable[[], str],
-        read_sensor: Callable[[str], str | None],
+        read_sensor: Callable[[GitSource, SensorFormat], str | None],
     ) -> None:
         self._remote = remote
         self._github = github

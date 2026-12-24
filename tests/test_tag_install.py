@@ -20,6 +20,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.esphome_git_updates.git_sources import GitSource
 from custom_components.esphome_git_updates.options import CONF_INSTALLED_GIT_SENSORS
+from custom_components.esphome_git_updates.sensor_selections import SensorSelections
 from fake_device_builder import (
     FakeDeviceBuilder,
     install_transcript,
@@ -393,10 +394,12 @@ async def test_resumed_install_preserves_the_built_commit_and_tag_when_both_sens
     device = linked_device(hass)
     tag = add_sensor(hass, device, "v1.3.0", name="git_tag")
     commit = add_sensor(hass, device, "deadbee")
-    selections = {
-        GitSource("", marsrelay.url, "v1.4.0").sensor_key: tag.id,
-        GitSource("", sensors.url, None).sensor_key: commit.id,
-    }
+    selections = SensorSelections({}).options_for(
+        {
+            GitSource("", marsrelay.url, "v1.4.0"): tag.id,
+            GitSource("", sensors.url, None): commit.id,
+        }
+    )
     entry = await set_up(
         hass, builder, device_id=device.id, options={CONF_INSTALLED_GIT_SENSORS: selections}
     )

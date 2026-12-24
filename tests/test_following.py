@@ -19,7 +19,11 @@ from custom_components.esphome_git_updates.git_remote import (
     RemoteRefKind,
     RemoteTags,
 )
-from custom_components.esphome_git_updates.git_sources import GitSource, discover_git_sources
+from custom_components.esphome_git_updates.git_sources import (
+    GitSource,
+    SensorFormat,
+    discover_git_sources,
+)
 from custom_components.esphome_git_updates.github import (
     Commit,
     Comparison,
@@ -28,6 +32,7 @@ from custom_components.esphome_git_updates.github import (
 )
 from custom_components.esphome_git_updates.install import InstallPlan, YamlRewrite
 from custom_components.esphome_git_updates.installed_record import InstalledRecord
+from custom_components.esphome_git_updates.sensor_selections import SensorSelections
 from custom_components.esphome_git_updates.versions import ShownSource
 from in_memory_storage import InMemoryStorage
 
@@ -145,15 +150,20 @@ class InMemoryTrackedConfig:
         self.remote = InMemoryRemotes()
         self.github = InMemoryGitHub()
         self.record = InstalledRecord(InMemoryStorage(), linked_device=False, title="node")
-        self.readings: dict[str, str] = {}
+        self.readings: dict[GitSource, str] = {}
         self.followed = FollowedSources(
             self.remote,
             self.github,
             self.record,
             lambda: "node",
-            self.readings.get,
+            self.read_sensor,
         )
         self.yaml = ""
+
+    def read_sensor(self, source: GitSource, expected: SensorFormat) -> str | None:
+        """Use the reading itself as the sensor ID for an in-memory selection."""
+        saved = SensorSelections({}).options_for(self.readings)
+        return SensorSelections(saved).registry_id(source, expected)
 
     async def poll(self, yaml: str | None = None, *, then: Exception | None = None) -> Snapshot:
         """Poll, then raise *then* inside the poll's block, if given."""
@@ -234,6 +244,24 @@ def _logged(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
     ]
 
 
+def test_only_a_confirmed_tag_ref_inherits_a_saved_repository_choice() -> None:
+    tag = GitSource("marsrelay", URL, "v1.4")
+    # Existing options for this repository and its exact ref, before Git answers.
+    saved = SensorSelections(
+        {
+            "b02c5aad6cb4b395cbad77acc8f6a4d7414ceb4fbb63ed0370513e8aed9a7a5c": "versions",
+            "84d8a4738bc478e64084bf1a24644038a36a332bc0a5c9c08fc7771b7f065e21": "exact",
+        }
+    )
+    assert saved.registry_id(tag, SensorFormat.EITHER) == "exact"
+    assert saved.registry_id(tag, SensorFormat.COMMIT) == "exact"
+    assert saved.registry_id(tag, SensorFormat.VERSION) == "versions"
+
+    restored = SensorSelections(saved.after_poll({tag: SensorFormat.VERSION}))
+    assert restored.registry_id(tag, SensorFormat.EITHER) == "exact"
+    assert restored.registry_id(tag, SensorFormat.VERSION) == "versions"
+
+
 # Each follow mode.
 
 
@@ -252,7 +280,7 @@ async def test_a_sensor_supplies_the_installed_commit_while_the_remote_decides_t
     tracked = InMemoryTrackedConfig()
     latest = "abcdef01" * 5
     tracked.remote.branch(URL, "dev", latest)
-    tracked.readings[GitSource("marsrelay", URL, "dev").sensor_key] = "  DEADBEE\n"
+    tracked.readings[GitSource("marsrelay", URL, "dev")] = "  DEADBEE\n"
 
     snapshot = await tracked.poll(on_ref("dev"))
 
@@ -264,7 +292,7 @@ async def test_a_sensor_supplies_the_installed_commit_while_the_remote_decides_t
 @pytest.mark.parametrize("digits", [7, 8, 40])
 async def test_a_matching_sensor_prefix_means_a_moving_tag_is_current(digits: int) -> None:
     tracked = InMemoryTrackedConfig()
-    key = GitSource("marsrelay", URL, "stable").sensor_key
+    key = GitSource("marsrelay", URL, "stable")
     tracked.remote.tag(URL, "stable", "1" * 40)
     await tracked.poll(on_ref("stable"))
     latest = "abcdef01" * 5
@@ -285,7 +313,7 @@ async def test_a_matching_sensor_prefix_means_a_moving_tag_is_current(digits: in
 )
 async def test_an_invalid_commit_restores_the_seed_or_last_successful_install(invalid: str) -> None:
     tracked = InMemoryTrackedConfig()
-    key = GitSource("marsrelay", URL, "dev").sensor_key
+    key = GitSource("marsrelay", URL, "dev")
     tracked.readings[key] = "f" * 40
     tracked.remote.branch(URL, "dev", "1" * 40)
     await tracked.poll(on_ref("dev"))
@@ -317,7 +345,7 @@ async def test_a_sensor_behind_the_yaml_offers_the_release_without_a_rewrite() -
     tracked.remote.tag(URL, "v1.2", "c1")
     tracked.remote.tag(URL, "v1.4", "c2")
     release = tracked.github.release(URL, "v1.4")
-    tracked.readings[GitSource("marsrelay", URL, "v1.4").sensor_key] = "  v1.2\n"
+    tracked.readings[GitSource("marsrelay", URL, "v1.4")] = "  v1.2\n"
 
     snapshot = await tracked.poll(on_ref("v1.4"))
 
@@ -333,7 +361,7 @@ async def test_equivalent_sensor_versions_build_the_yaml_spelling_without_an_upd
     tracked = InMemoryTrackedConfig()
     tracked.remote.tag(URL, "v1.4", "c1")
     tracked.github.release(URL, "v1.4")
-    tracked.readings[GitSource("marsrelay", URL, "v1.4").sensor_key] = reading
+    tracked.readings[GitSource("marsrelay", URL, "v1.4")] = reading
 
     snapshot = await tracked.poll(on_ref("v1.4"))
 
@@ -349,7 +377,7 @@ async def test_a_sensor_behind_the_latest_version_tag_plans_only_the_remote_tag(
     tracked = InMemoryTrackedConfig()
     tracked.remote.tag(URL, "v1.0", "c1")
     tracked.remote.tag(URL, "v1.10", "c2")
-    tracked.readings[GitSource("marsrelay", URL, "v1.0").sensor_key] = reading
+    tracked.readings[GitSource("marsrelay", URL, "v1.0")] = reading
 
     snapshot = await tracked.poll(on_ref("v1.0"))
 
@@ -367,7 +395,7 @@ async def test_an_outage_restores_the_installed_tag_and_warns_once_until_recover
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     tracked = InMemoryTrackedConfig()
-    key = GitSource("marsrelay", URL, "v1.4").sensor_key
+    key = GitSource("marsrelay", URL, "v1.4")
     tracked.remote.tag(URL, "v1.4", "c2")
     release = tracked.github.release(URL, "v1.4")
     tracked.readings[key] = "unavailable"
@@ -395,7 +423,7 @@ async def test_a_sensor_ahead_of_the_latest_release_refuses_the_older_yaml_tag()
     tracked.github.release(private, "v1.4")
     snapshot = await tracked.poll(config(source("v1.3", url=private)))
 
-    tracked.readings[GitSource("marsrelay", private, "v1.3").sensor_key] = "v1.5"
+    tracked.readings[GitSource("marsrelay", private, "v1.3")] = "v1.5"
 
     assert tracked.shown() == (versions("v1.5", "v1.5"),)
     assert tracked.followed.changes() == []
@@ -412,7 +440,7 @@ async def test_the_record_alone_cannot_refuse_a_downgrade(reading: str | None) -
     tracked.remote.tag(URL, "v1.4", "c2")
     await tracked.installed(tags={URL: "v1.5"})
     if reading is not None:
-        tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = reading
+        tracked.readings[GitSource("marsrelay", URL, "v1.3")] = reading
 
     snapshot = await tracked.poll(on_ref("v1.3"))
 
@@ -424,7 +452,7 @@ async def test_an_unset_ref_without_a_newer_version_has_no_known_build_target() 
     tracked = InMemoryTrackedConfig()
     tracked.remote.branch(URL, "main", "c9")
     tracked.remote.tag(URL, "v1.4", "c1")
-    tracked.readings[GitSource("marsrelay", URL, None).sensor_key] = "v1.5"
+    tracked.readings[GitSource("marsrelay", URL, None)] = "v1.5"
 
     snapshot = await tracked.poll(on_ref(None))
 
@@ -436,7 +464,7 @@ async def test_a_numeric_commit_on_a_version_shaped_branch_cannot_refuse_an_inst
     tracked = InMemoryTrackedConfig()
     latest = "1234567" + "0" * 33
     tracked.remote.branch(URL, "v1.3", latest)
-    tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = "1234567"
+    tracked.readings[GitSource("marsrelay", URL, "v1.3")] = "1234567"
 
     snapshot = await tracked.poll(on_ref("v1.3"))
 
@@ -449,7 +477,7 @@ async def test_a_possible_commit_cannot_refuse_an_install_before_the_remote_answ
 ) -> None:
     tracked = InMemoryTrackedConfig()
     tracked.remote.failing.add(URL)
-    tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = reading
+    tracked.readings[GitSource("marsrelay", URL, "v1.3")] = reading
 
     snapshot = await tracked.poll(on_ref("v1.3"))
 
@@ -463,7 +491,7 @@ async def test_a_branch_keeps_following_commits_after_restarting_during_a_git_ou
     tracked = InMemoryTrackedConfig()
     await tracked.installed(commits={f"{URL}@v1.3": "1234567" + "0" * 33})
     tracked.remote.failing.add(URL)
-    tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = reading
+    tracked.readings[GitSource("marsrelay", URL, "v1.3")] = reading
 
     snapshot = await tracked.poll(on_ref("v1.3"))
 
@@ -473,7 +501,7 @@ async def test_a_branch_keeps_following_commits_after_restarting_during_a_git_ou
 async def test_a_first_poll_remote_failure_cannot_hide_a_known_yaml_downgrade() -> None:
     tracked = InMemoryTrackedConfig()
     tracked.remote.failing.add(URL)
-    tracked.readings[GitSource("marsrelay", URL, "v1.3").sensor_key] = "v1.5"
+    tracked.readings[GitSource("marsrelay", URL, "v1.3")] = "v1.5"
 
     snapshot = await tracked.poll(on_ref("v1.3"))
 
@@ -488,7 +516,7 @@ async def test_repeated_installs_during_a_git_outage_warn_once_about_a_bad_readi
 ) -> None:
     tracked = InMemoryTrackedConfig()
     tracked.remote.failing.add(URL)
-    key = GitSource("marsrelay", URL, "v1.4").sensor_key
+    key = GitSource("marsrelay", URL, "v1.4")
     tracked.readings[key] = "unavailable"
 
     plan(await tracked.poll(on_ref("v1.4")))
@@ -502,7 +530,7 @@ async def test_an_install_during_a_git_outage_records_the_tag_built_from_yaml() 
     tracked = InMemoryTrackedConfig()
     await tracked.installed(tags={URL: "v1.2"})
     tracked.remote.failing.add(URL)
-    key = GitSource("marsrelay", URL, "v1.4").sensor_key
+    key = GitSource("marsrelay", URL, "v1.4")
     tracked.readings[key] = "v1.2"
 
     build = plan(await tracked.poll(on_ref("v1.4")))
@@ -671,7 +699,7 @@ async def test_an_unreachable_new_branch_cannot_inherit_the_previous_refs_versio
     tracked.remote.tag(URL, "v1.4", "c1")
     await tracked.poll(on_ref("v1.3"))
     tracked.remote.failing.add(URL)
-    tracked.readings[GitSource("marsrelay", URL, branch).sensor_key] = "deadbee"
+    tracked.readings[GitSource("marsrelay", URL, branch)] = "deadbee"
 
     snapshot = await tracked.poll(on_ref(branch))
     assert plan(snapshot).rewrites == ()
@@ -716,7 +744,7 @@ async def test_an_unset_ref_rechecks_the_same_sensor_when_it_starts_following_ve
     release: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     tracked = InMemoryTrackedConfig()
-    key = GitSource("marsrelay", URL, None).sensor_key
+    key = GitSource("marsrelay", URL, None)
     tracked.remote.branch(URL, "main", "c1")
     tracked.readings[key] = "deadbee"
     await tracked.poll(on_ref(None))
@@ -937,7 +965,7 @@ async def test_a_reported_version_is_compared_from_its_exact_tag_or_one_unambigu
     tracked.remote.tag(URL, "v1.4", "c4")
     release = tracked.github.release(URL, "v1.4")
     comparison = tracked.github.comparison(URL, base, "c4") if base else None
-    tracked.readings[GitSource("marsrelay", URL, "v1.4").sensor_key] = "1.2.0"
+    tracked.readings[GitSource("marsrelay", URL, "v1.4")] = "1.2.0"
 
     await tracked.poll(on_ref("v1.4"))
 
@@ -950,7 +978,7 @@ async def test_a_reported_version_is_compared_from_its_exact_tag_or_one_unambigu
 @pytest.mark.parametrize("changed", ["sensor", "remote"])
 async def test_a_late_comparison_cannot_replace_the_one_for_the_new_commits(changed: str) -> None:
     tracked = InMemoryTrackedConfig()
-    key = GitSource("marsrelay", URL, "dev").sensor_key
+    key = GitSource("marsrelay", URL, "dev")
     tracked.remote.branch(URL, "dev", "c" * 40)
     await tracked.poll(on_ref("dev"))
     tracked.readings[key] = "deadbee"
@@ -975,7 +1003,7 @@ async def test_a_late_comparison_cannot_replace_the_one_for_the_new_commits(chan
 
 async def test_a_late_comparison_cannot_revive_a_change_that_went_away() -> None:
     tracked = InMemoryTrackedConfig()
-    key = GitSource("marsrelay", URL, "dev").sensor_key
+    key = GitSource("marsrelay", URL, "dev")
     latest = "c" * 40
     tracked.remote.branch(URL, "dev", latest)
     await tracked.poll(on_ref("dev"))

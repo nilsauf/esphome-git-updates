@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_DEVICE_ID, STATE_UNAVAILABLE
@@ -15,6 +15,9 @@ from homeassistant.helpers.event import (
     async_track_entity_registry_updated_event,
     async_track_state_change_event,
 )
+
+from .git_sources import GitSource, SensorFormat
+from .sensor_selections import SensorSelections
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,18 +40,18 @@ class InstalledGitSensors:
         self._hass = hass
         self._device_id = device_id
         self._changed = changed
-        self._selections: Mapping[str, str] = {}
+        self._selections = SensorSelections({})
         self._unsubscribers: list[Callable[[], None]] = []
 
     @callback
-    def async_select(self, selections: Mapping[str, str]) -> None:
+    def async_select(self, selections: SensorSelections) -> None:
         """Track the chosen sensors and immediately apply their current states."""
         self.async_close()
         self._selections = selections
         registry = er.async_get(self._hass)
         entities = [
             sensor.entity_id
-            for registry_id in selections.values()
+            for registry_id in selections.registry_ids
             if (sensor := registry.async_get(registry_id)) is not None
         ]
         if entities:
@@ -60,7 +63,7 @@ class InstalledGitSensors:
                     self._hass, entities, self._registry_changed
                 )
             )
-        if len(entities) < len(selections):
+        if len(entities) < len(selections.registry_ids):
             # HA can restore a removed registry entry under a different entity ID.
             self._unsubscribers.append(
                 self._hass.bus.async_listen(
@@ -88,15 +91,15 @@ class InstalledGitSensors:
         if data["action"] != "create":
             return False
         sensor = er.async_get(self._hass).async_get(data["entity_id"])
-        return sensor is not None and sensor.id in self._selections.values()
+        return sensor is not None and sensor.id in self._selections.registry_ids
 
     @callback
     def _state_changed(self, event: Event[EventStateChangedData]) -> None:
         self._changed()
 
-    def read(self, key: str) -> str | None:
+    def read(self, source: GitSource, expected: SensorFormat) -> str | None:
         """None without a selection, an empty state if the sensor cannot be read."""
-        registry_id = self._selections.get(key)
+        registry_id = self._selections.registry_id(source, expected)
         if registry_id is None:
             return None
         sensor = er.async_get(self._hass).async_get(registry_id)

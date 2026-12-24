@@ -60,6 +60,14 @@ async def _pickers(hass: HomeAssistant, entry: MockConfigEntry) -> ConfigFlowRes
     return result
 
 
+def _single_picker(form: ConfigFlowResult) -> tuple[str, str | None]:
+    """The only Git Source's label and its preselected sensor, if any."""
+    schema = form["data_schema"]
+    assert schema is not None
+    (key,) = schema.schema
+    return str(key), (key.description or {}).get("suggested_value")
+
+
 @pytest.mark.parametrize("change_repository", [False, True])
 async def test_switching_repositories_or_version_named_branches_requires_a_fresh_choice(
     hass: HomeAssistant,
@@ -98,11 +106,9 @@ async def test_switching_repositories_or_version_named_branches_requires_a_fresh
     assert state.attributes["installed_version"] == f"2026.10.1 (marsrelay {latest[:7]})"
 
     form = await _pickers(hass, entry)
-    schema = form["data_schema"]
-    assert schema is not None
-    (key,) = schema.schema
-    assert "marsrelay" in str(key)
-    assert not (key.description or {}).get("suggested_value")
+    label, suggested = _single_picker(form)
+    assert "marsrelay" in label
+    assert suggested is None
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -128,12 +134,10 @@ async def test_configure_keeps_the_selection_as_a_tag_ref_advances(
         assert await hass.config_entries.async_reload(entry.entry_id)
         moved.rename(marsrelay.path)
     form = await _pickers(hass, entry)
-    schema = form["data_schema"]
-    assert schema is not None
-    (key,) = schema.schema
-    assert key.description["suggested_value"] == sensor.entity_id
+    label, suggested = _single_picker(form)
+    assert suggested == sensor.entity_id
     options = hass.config_entries.options
-    preview = await options.async_configure(form["flow_id"], {str(key): sensor.entity_id})
+    preview = await options.async_configure(form["flow_id"], {label: sensor.entity_id})
     await options.async_configure(preview["flow_id"], {"next_step_id": "save_sensors"})
 
     builder.files[CONFIGURATION] = builder.files[CONFIGURATION].replace("v1.2", "v1.3")
@@ -173,10 +177,8 @@ async def test_removing_a_tag_ref_cannot_supply_a_commit_for_the_default_branch(
     assert state.attributes["installed_version"] == f"2026.10.1 (marsrelay {latest})"
 
     form = await _pickers(hass, entry)
-    schema = form["data_schema"]
-    assert schema is not None
-    (key,) = schema.schema
-    assert not (key.description or {}).get("suggested_value")
+    _, suggested = _single_picker(form)
+    assert suggested is None
 
 
 async def test_adding_a_sensor_to_an_existing_entry_updates_firmware_without_a_poll(
@@ -188,13 +190,11 @@ async def test_adding_a_sensor_to_an_existing_entry_updates_firmware_without_a_p
     connections = builder.connections
 
     form = await _pickers(hass, entry)
-    schema = form["data_schema"]
-    assert schema is not None
-    (key,) = schema.schema
-    assert "marsrelay" in str(key) and "Unset Ref" in str(key)
-    assert not (key.description or {}).get("suggested_value")
+    label, suggested = _single_picker(form)
+    assert "marsrelay" in label and "Unset Ref" in label
+    assert suggested is None
     options = hass.config_entries.options
-    preview = await options.async_configure(form["flow_id"], {str(key): sensor.entity_id})
+    preview = await options.async_configure(form["flow_id"], {label: sensor.entity_id})
     readings = str(preview["description_placeholders"])
     assert "deadbee" in readings and "Commit hash" in readings
 
@@ -222,11 +222,9 @@ async def test_switching_and_clearing_stop_using_the_old_sensor_and_restore_the_
 
     options = hass.config_entries.options
     form = await _pickers(hass, entry)
-    schema = form["data_schema"]
-    assert schema is not None
-    (key,) = schema.schema
-    assert key.description["suggested_value"] == original.entity_id
-    preview = await options.async_configure(form["flow_id"], {str(key): replacement.entity_id})
+    label, suggested = _single_picker(form)
+    assert suggested == original.entity_id
+    preview = await options.async_configure(form["flow_id"], {label: replacement.entity_id})
     await options.async_configure(preview["flow_id"], {"next_step_id": "save_sensors"})
     hass.states.async_set(original.entity_id, "1234567")
     await hass.async_block_till_done()
@@ -235,10 +233,8 @@ async def test_switching_and_clearing_stop_using_the_old_sensor_and_restore_the_
     assert state.attributes["installed_version"] == "2026.10.1 (marsrelay c0ffee0)"
 
     form = await _pickers(hass, entry)
-    schema = form["data_schema"]
-    assert schema is not None
-    (key,) = schema.schema
-    assert key.description["suggested_value"] == replacement.entity_id
+    _, suggested = _single_picker(form)
+    assert suggested == replacement.entity_id
     result = await options.async_configure(form["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     hass.states.async_set(replacement.entity_id, "7654321")
@@ -323,10 +319,8 @@ async def test_switching_sensors_mid_install_keeps_the_running_jobs_and_records_
         marsrelay.push()
         options = hass.config_entries.options
         form = await _pickers(hass, entry)
-        schema = form["data_schema"]
-        assert schema is not None
-        (key,) = schema.schema
-        preview = await options.async_configure(form["flow_id"], {str(key): replacement.entity_id})
+        label, _ = _single_picker(form)
+        preview = await options.async_configure(form["flow_id"], {label: replacement.entity_id})
         await options.async_configure(preview["flow_id"], {"next_step_id": "save_sensors"})
         state = hass.states.get(ENTITY_ID)
         assert state is not None and state.attributes["in_progress"] is True
@@ -433,12 +427,10 @@ async def test_preview_uses_what_the_remote_says_an_unset_ref_or_version_named_b
         marsrelay.path.rename(marsrelay.path.with_name("offline"))
         assert await hass.config_entries.async_reload(entry.entry_id)
     form = await _pickers(hass, entry)
-    schema = form["data_schema"]
-    assert schema is not None
-    (key,) = schema.schema
+    label, _ = _single_picker(form)
 
     options = hass.config_entries.options
-    preview = await options.async_configure(form["flow_id"], {str(key): sensor.entity_id})
+    preview = await options.async_configure(form["flow_id"], {label: sensor.entity_id})
     readings = str(preview["description_placeholders"])
     assert expected in readings and "Unusable reading" in readings
     result = await options.async_configure(preview["flow_id"], {"next_step_id": "save_sensors"})
@@ -457,24 +449,17 @@ async def test_a_prefilled_picker_cannot_silently_adopt_a_replacement_with_the_s
         hass, builder, device_id=device.id, options=sensor_options(original, marsrelay.url)
     )
     form = await _pickers(hass, entry)
-    schema = form["data_schema"]
-    assert schema is not None
-    (key,) = schema.schema
-    prefilled = key.description["suggested_value"]
+    label, prefilled = _single_picker(form)
 
     entity_registry.async_remove(original.entity_id)
     hass.states.async_remove(original.entity_id)
     replacement = add_sensor(hass, device, "abc1234", name="replacement")
     assert replacement.entity_id == prefilled and replacement.id != original.id
-    result = await hass.config_entries.options.async_configure(
-        form["flow_id"], {str(key): prefilled}
-    )
+    result = await hass.config_entries.options.async_configure(form["flow_id"], {label: prefilled})
     assert result["step_id"] == "sensors"
     assert result["errors"] == {"base": "ineligible_sensor"}
-    schema = result["data_schema"]
-    assert schema is not None
-    (key,) = schema.schema
-    assert not (key.description or {}).get("suggested_value")
+    _, suggested = _single_picker(result)
+    assert suggested is None
 
 
 async def test_configure_keeps_unreachable_sources_and_rejects_duplicate_and_foreign_sensors(
