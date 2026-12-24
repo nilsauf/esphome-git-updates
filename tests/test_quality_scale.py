@@ -14,7 +14,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pytest
 import yaml
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -189,7 +188,6 @@ def test_parallel_updates_evidence_the_update_platform_declares_its_limit() -> N
     assert isinstance(getattr(update, "PARALLEL_UPDATES", None), int)
 
 
-@pytest.mark.usefixtures("enable_custom_integrations")
 async def test_icon_translations_evidence_the_entity_key_has_icon_definitions(
     hass: HomeAssistant, entity_registry: er.EntityRegistry
 ) -> None:

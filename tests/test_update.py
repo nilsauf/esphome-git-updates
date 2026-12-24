@@ -28,7 +28,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers import (
     issue_registry as ir,
 )
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.esphome_git_updates.connection import protocol_issue_id
 from custom_components.esphome_git_updates.const import DOMAIN
@@ -50,8 +50,6 @@ from tracked_config import OTA, notifications
 
 ENTITY_ID = "update.host_node_firmware"
 INTEGRATION = Path(__file__).resolve().parent.parent / "custom_components" / DOMAIN
-
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
 @pytest.fixture

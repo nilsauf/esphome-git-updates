@@ -14,11 +14,9 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.components.diagnostics import (
-    get_diagnostics_for_config_entry,
-)
-from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
+from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.esphome_git_updates.const import DOMAIN
 from custom_components.esphome_git_updates.device_builder import ActiveJob, Stage
@@ -28,8 +26,6 @@ from fake_github import GITHUB_URL, FakeGitHub
 from git_repo import GitRepo
 from stored_record import record_an_install
 from tracked_config import CONFIGURATION, OTA, set_up, tick
-
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 # Secrets the entry holds; none may appear in the download.
 USERNAME = "builder-admin-7f3e"

@@ -5,11 +5,22 @@ requires-python = ">=3.13"
 dependencies = ["aiohttp>=3.14.5"]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-asyncio", "pytest-cov", "pytest-homeassistant-custom-component", "habluetooth<10", "mypy", "types-PyYAML", "ruff==0.17.8"]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "pytest-homeassistant[bluetooth]==2026.12.3",
+    "pytest-timeout",
+    "mypy",
+    "types-PyYAML",
+    "ruff==0.17.8",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# Let Home Assistant install its httpx alias before respx loads.
+addopts = "-p no:respx"
 pythonpath = [".", "custom_components/esphome_git_updates", "scripts", "tests"]
 testpaths = ["tests"]
 
@@ -70,6 +81,5 @@ files = [
 ]
 
 [[tool.mypy.overrides]]
-module = "pytest_homeassistant_custom_component.*"
-ignore_missing_imports = true
+module = "pytest_homeassistant.*"
 follow_untyped_imports = true

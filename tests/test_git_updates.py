@@ -24,8 +24,6 @@ from git_repo import GitRepo
 from stored_record import stored_record
 from tracked_config import CONFIGURATION, ENTITY_ID, OTA, install, set_up, tick
 
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
-
 
 def _config(*sources: str) -> str:
     """A Tracked Config whose external components come from *sources* (remote URLs)."""

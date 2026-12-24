@@ -14,7 +14,7 @@ import pytest
 from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.esphome_git_updates.connection import (
     DeviceBuilderSession,
@@ -39,8 +39,6 @@ from custom_components.esphome_git_updates.install import (
     InstallRunner,
 )
 from custom_components.esphome_git_updates.location import DeviceBuilderNotFound
-
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 MANUAL = {"url": "http://device-builder:6052", "configuration": "host-node.yaml"}
 

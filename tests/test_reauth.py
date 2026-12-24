@@ -10,13 +10,11 @@ from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState, Config
 from homeassistant.const import STATE_OFF, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.esphome_git_updates.const import DOMAIN
 from fake_device_builder import FakeDeviceBuilder, Transcript, serve, server_info
 from tracked_config import CONFIGURATION, ENTITY_ID, OTA, set_up, tick
-
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 type ReauthStarted = tuple[MockConfigEntry, FakeDeviceBuilder, str]
 

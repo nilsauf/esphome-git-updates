@@ -15,14 +15,12 @@ from typing import Any
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.typing import WebSocketGenerator
+from pytest_homeassistant.typing import WebSocketGenerator
 
 from fake_device_builder import FakeDeviceBuilder, serve, server_info
 from fake_github import GITHUB_URL, FakeGitHub
 from git_repo import GitRepo
 from tracked_config import CONFIGURATION, ENTITY_ID, OTA, set_up, tick
-
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 REPO = "nilsauf/marsrelay"
 
@@ -52,7 +50,7 @@ async def _release_notes(hass: HomeAssistant, ws: WebSocketGenerator) -> str | N
     await client.send_json_auto_id({"type": "update/release_notes", "entity_id": ENTITY_ID})
     answer: dict[str, Any] = await client.receive_json()
     assert answer["success"], answer
-    notes: str | None = answer["result"]
+    notes: str | None = answer["result"]["release_notes"]
     return notes
 
 

@@ -21,8 +21,6 @@ from fake_device_builder import FakeDeviceBuilder, serve, server_info
 from git_repo import GitRepo
 from tracked_config import CONFIGURATION, ENTITY_ID, OTA, install, set_up, tick
 
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
-
 _INCLUDED = "common/marsrelay.yaml"
 _UNTOUCHED = "common/wifi.yaml"
 

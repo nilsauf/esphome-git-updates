@@ -11,7 +11,11 @@ from typing import Any
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    async_get_persistent_notifications,
+)
 
 from custom_components.esphome_git_updates.const import DOMAIN
 from fake_device_builder import FakeDeviceBuilder, install_transcript
@@ -70,4 +74,4 @@ async def tick(hass: HomeAssistant, freezer: FrozenDateTimeFactory, minutes: flo
 
 def notifications(hass: HomeAssistant) -> list[persistent_notification.Notification]:
     """The persistent notifications shown, such as an Install's outcome."""
-    return list(persistent_notification._async_get_or_create_notifications(hass).values())
+    return list(async_get_persistent_notifications(hass).values())

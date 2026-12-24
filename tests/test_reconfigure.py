@@ -18,7 +18,7 @@ from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.esphome_git_updates.const import DOMAIN
 from fake_device_builder import (
@@ -33,8 +33,6 @@ from fake_device_builder import (
 )
 from stored_record import record_an_install, recorded_esphome_version
 from tracked_config import CONFIGURATION, ENTITY_ID, OTA, notifications, set_up, tick
-
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 MANUAL = {
     "url": "http://old-builder.lan:6052",

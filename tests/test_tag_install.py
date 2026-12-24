@@ -37,8 +37,6 @@ from tracked_config import (
     tick,
 )
 
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
-
 
 def _config(url: str, ref: str) -> str:
     """A Tracked Config with one external component from *url* at the Tag Ref *ref*,
