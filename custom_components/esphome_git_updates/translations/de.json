@@ -2,11 +2,15 @@
   "config": {
     "step": {
       "user": {
-        "title": "Device Builder",
-        "description": "Wo der ESPHome Device Builder läuft.",
+        "title": "Mit dem Device Builder verbinden",
+        "description": "Wo verwaltest du deine ESPHome-YAML-Dateien? Der Device Builder listet deine Konfigurationen auf und erstellt die Firmware, wenn du ein Update installierst.",
         "menu_options": {
           "addon": "ESPHome Add-on (automatisch)",
           "manual": "Manuelle URL"
+        },
+        "menu_option_descriptions": {
+          "addon": "Das Add-on auf diesem Home Assistant verwenden. Keine Anmeldung nötig.",
+          "manual": "Mit einem eigenständigen Device Builder oder einem auf einem anderen Rechner verbinden."
         }
       },
       "reconfigure": {
@@ -19,26 +23,24 @@
       },
       "addon": {
         "title": "ESPHome Add-on",
-        "description": "Das ESPHome Add-on dieses Home Assistant verwenden, gefunden über seinen Slug beim Supervisor.",
+        "description": "Für das offizielle ESPHome Add-on kannst du den voreingestellten Slug übernehmen. Damit findet Home Assistant den Device Builder automatisch.",
         "data": {
           "addon_slug": "Add-on-Slug"
         },
         "data_description": {
-          "addon_slug": "Ändere das nur, wenn dein ESPHome Add-on aus einem anderen als dem Standard-Repository stammt."
+          "addon_slug": "Bei einer anderen Installation kopiere die Kennung nach `/addon/` aus der URL der Add-on-Seite."
         }
       },
       "manual": {
         "title": "Device-Builder-URL",
-        "description": "Wo der ESPHome Device Builder läuft.",
+        "description": "Gib die Adresse ein, unter der Home Assistant den ESPHome Device Builder erreicht. Lass beide Anmeldefelder leer, wenn der Device Builder keine Anmeldung verlangt.",
         "data": {
           "url": "URL",
           "username": "Benutzername",
           "password": "Passwort"
         },
         "data_description": {
-          "url": "Die Basis-URL des Device Builders, zum Beispiel http://192.168.1.10:6052.",
-          "username": "Nur nötig, wenn der Device Builder eine Anmeldung verlangt.",
-          "password": "Nur nötig, wenn der Device Builder eine Anmeldung verlangt."
+          "url": "Verwende die Basis-URL des Device Builders, zum Beispiel `http://192.168.1.10:6052`."
         }
       },
       "reauth_confirm": {
@@ -54,26 +56,28 @@
         }
       },
       "configuration": {
-        "title": "Überwachte Konfiguration",
-        "description": "Die ESPHome-Konfiguration, die auf Updates überwacht werden soll.",
+        "title": "Konfiguration auswählen",
+        "description": "Wähle eine YAML-Datei aus. Die Entität **Firmware** zeigt Updates für ESPHome und die Git-Quellen dieser Konfiguration an.\n\nDu siehst nur Dateien, die noch nicht überwacht werden. Füge die Integration für jede weitere Datei erneut hinzu.",
         "data": {
           "configuration": "Konfiguration"
         }
       },
       "device": {
-        "title": "Verknüpftes Gerät",
-        "description": "Das Gerät, das {name} in Home Assistant bereits hat, aus der ESPHome- oder MQTT-Integration. Die Update-Entität wird ihm hinzugefügt, und die ESPHome-Version, die es meldet, gilt als installierte Version. Leer lassen, um der Update-Entität ein eigenes Gerät zu geben.",
+        "title": "Gerät verknüpfen (optional)",
+        "description": "Wähle das ESPHome- oder MQTT-Gerät für `{name}`. Prüfe, ob ein vorgeschlagenes Gerät passt. **Firmware** erscheint dort und kann die gemeldete ESPHome-Version und die Git-Sensoren des Geräts nutzen.\n\nLass das Feld leer, um ein eigenes Gerät für **Firmware** anzulegen. Die Integration schätzt dann die installierte ESPHome-Version und kann nicht prüfen, ob das Gerät offline ist.\n\n**Um diese Wahl später zu ändern, musst du den Eintrag entfernen und neu hinzufügen.**",
         "data": {
           "device_id": "Gerät"
-        }
+        },
+        "submit": "Weiter"
       },
       "sensors": {
         "title": "Sensoren für installierte Git-Versionen",
-        "description": "Wähle für jede vom verknüpften Gerät gemeldete Git-Quelle einen aktivierten Sensor dieses Geräts. Lass andere Felder leer, um die gespeicherten Installationsdaten zu verwenden."
+        "description": "Wähle nur Sensoren, die für die jeweilige Git-Quelle den installierten Commit (z. B. `abc1234`) oder die Version (z. B. `v1.4`) melden. Verwende jeden Sensor nur einmal.\n\n**Unsicher? Lass das Feld leer.** Die Integration verwendet die letzte erfolgreiche Installation oder zunächst einen Schätzwert. Unter **Konfigurieren** kannst du später Sensoren hinzufügen.",
+        "submit": "Weiter"
       },
       "retry": {
         "title": "Git-Quellen nicht verfügbar",
-        "description": "Der Device Builder konnte die Konfiguration oder eine eingebundene Datei nicht lesen. Du kannst es erneut versuchen oder die Einrichtung ohne Sensorauswahl abschließen.",
+        "description": "Der Device Builder konnte die Konfiguration oder eine eingebundene Datei nicht lesen. Versuche es erneut oder behalte das verknüpfte Gerät und schließe die Einrichtung ohne Sensoren ab. Unter **Konfigurieren** kannst du sie später hinzufügen.",
         "menu_options": {
           "retry": "Erneut versuchen",
           "without_sensors": "Ohne Sensoren fortfahren"
@@ -81,26 +85,35 @@
       },
       "sensor_preview": {
         "title": "Sensorwerte prüfen",
-        "description": "{readings}",
+        "description": "Prüfe, ob jeder Sensor den installierten Commit oder die Version für das angezeigte Repository meldet. Unter **Konfigurieren** kannst du die Auswahl später ändern.\n\n{readings}",
         "menu_options": {
-          "save_sensors": "Auswahl speichern",
+          "save_sensors": "Speichern und abschließen",
           "sensors": "Auswahl ändern"
+        },
+        "menu_option_descriptions": {
+          "save_sensors": "Die Suche nach Updates starten, ohne Firmware zu installieren.",
+          "sensors": "Zurück zur Sensorauswahl."
         }
       }
     },
     "error": {
       "addon_not_found": "Kein ESPHome Add-on mit diesem Slug gefunden. Prüfe den Slug oder wähle stattdessen „Manuelle URL“.",
-      "cannot_connect": "Verbindung zum Device Builder fehlgeschlagen.",
+      "cannot_connect": "Der Device Builder ist nicht erreichbar. Prüfe, ob er läuft und von Home Assistant aus erreichbar ist.",
       "invalid_auth": "Der Device Builder hat den Benutzernamen oder das Passwort abgelehnt.",
-      "unsupported_version": "Diese Version des Device Builders wird nicht unterstützt.",
+      "unsupported_version": "Diese Version des Device Builders wird nicht unterstützt. Prüfe, ob Updates für den Device Builder und ESPHome Git Updates verfügbar sind.",
       "not_linkable_device": "Wähle ein Gerät der ESPHome- oder MQTT-Integration.",
       "duplicate_sensor": "Wähle für jede Git-Quelle einen anderen Sensor oder lass das Feld leer.",
       "ineligible_sensor": "Wähle einen aktivierten Sensor des verknüpften Geräts."
     },
     "abort": {
       "already_configured": "Diese Konfiguration wird bereits überwacht.",
-      "no_configurations": "Der Device Builder hat keine Konfigurationen.",
-      "configuration_not_listed": "Dieser Device Builder listet {configuration} nicht, daher konnte dieser Eintrag sie nicht abfragen. Wähle den Device Builder, der {configuration} hat, oder füge die Konfiguration dort zuerst hinzu."
+      "no_configurations": "Der Device Builder enthält keine Konfigurationen. Lege dort eine YAML-Datei für ein Gerät an und starte die Einrichtung erneut.",
+      "configuration_not_listed": "Dieser Device Builder listet {configuration} nicht, daher konnte dieser Eintrag sie nicht abfragen. Wähle den Device Builder, der {configuration} hat, oder füge die Konfiguration dort zuerst hinzu.",
+      "all_configurations_tracked": "Alle Konfigurationen dieses Device Builders werden bereits überwacht. Du kannst sie unter **Einstellungen → Geräte & Dienste → ESPHome Git Updates** verwalten."
+    },
+    "create_entry": {
+      "linked": "Du findest **Firmware** beim verknüpften Gerät. Die Einrichtung prüft nur auf Updates und installiert keine Firmware.",
+      "standalone": "Du findest **Firmware** beim neuen Gerät unter **ESPHome Git Updates**. Die Einrichtung prüft nur auf Updates und installiert keine Firmware."
     }
   },
   "options": {
@@ -130,14 +143,18 @@
       },
       "sensors": {
         "title": "Sensoren für installierte Git-Versionen",
-        "description": "Wähle für jede Git-Quelle einen eigenen aktivierten Sensor des verknüpften Geräts. Felder für fehlende oder deaktivierte Sensoren sind leer. Beim Speichern wird die Zuordnung für jedes leere Feld gelöscht. Dann gelten wieder die gespeicherten Installationsdaten."
+        "description": "Wähle für jede Git-Quelle den Sensor, der den installierten Commit oder die Version meldet. Verwende jeden Sensor nur einmal.\n\n**Beim Speichern wird die Zuordnung für jedes leere Feld gelöscht.** Das gilt auch für fehlende oder deaktivierte Sensoren. Dann gilt für diese Quelle wieder die letzte erfolgreiche Installation oder der ursprüngliche Schätzwert."
       },
       "sensor_preview": {
         "title": "Sensorwerte prüfen",
-        "description": "{readings}",
+        "description": "Prüfe, ob jeder Sensor den installierten Commit oder die Version für das angezeigte Repository meldet. Deine Änderungen gelten sofort nach dem Speichern.\n\n{readings}",
         "menu_options": {
-          "save_sensors": "Auswahl speichern",
+          "save_sensors": "Änderungen speichern",
           "sensors": "Auswahl ändern"
+        },
+        "menu_option_descriptions": {
+          "save_sensors": "Diese Sensoren sofort für die Updateprüfung verwenden.",
+          "sensors": "Zurück zur Sensorauswahl."
         }
       },
       "clear_sensors": {
@@ -214,8 +231,10 @@
     "unset_ref": "Ref nicht gesetzt",
     "commit": "Commit-Hash (7–40 Hexadezimalzeichen)",
     "version": "Versions-Tag (zum Beispiel v1.4 oder 1.4.0)",
-    "either": "Commit oder Version, abhängig vom Repository. Verwende einen Commit-Hash (7–40 Hexadezimalzeichen) oder ein Versions-Tag (zum Beispiel v1.4).",
+    "either": "Commit oder Version (z. B. abc1234 oder v1.4). Die erste Git-Abfrage klärt, welches Format gilt.",
     "no_reading": "Kein Messwert",
-    "fallback": "Unbrauchbarer Sensorwert. Bis ein gültiger Wert vorliegt, gelten die gespeicherten Installationsdaten."
+    "fallback": "**Unbrauchbarer Sensorwert.** Du kannst trotzdem speichern. Bis ein gültiger Wert vorliegt, gilt die letzte erfolgreiche Installation oder der ursprüngliche Schätzwert.",
+    "sensor_reading": "**{source}**\n**Sensor** {sensor}\n**Aktueller Wert** {reading}\n**Erwartetes Format** {expected}\n{status}",
+    "valid_format": "**✓ Format passt**"
   }
 }

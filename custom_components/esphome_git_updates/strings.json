@@ -2,11 +2,15 @@
   "config": {
     "step": {
       "user": {
-        "title": "Device Builder",
-        "description": "Where the ESPHome Device Builder runs.",
+        "title": "Connect to the Device Builder",
+        "description": "Where do you manage your ESPHome YAML files? The Device Builder lists your Configurations and builds firmware when you install an update.",
         "menu_options": {
           "addon": "ESPHome add-on (auto)",
           "manual": "Manual URL"
+        },
+        "menu_option_descriptions": {
+          "addon": "Use the add-on on this Home Assistant instance. No login needed.",
+          "manual": "Connect to a standalone Device Builder or one on another machine."
         }
       },
       "reconfigure": {
@@ -19,26 +23,24 @@
       },
       "addon": {
         "title": "ESPHome add-on",
-        "description": "Use the ESPHome add-on on this Home Assistant, found by its slug through the Supervisor.",
+        "description": "Keep the default slug for the official ESPHome add-on. Home Assistant uses it to find the Device Builder automatically.",
         "data": {
           "addon_slug": "Add-on slug"
         },
         "data_description": {
-          "addon_slug": "Only change this if your ESPHome add-on comes from a non-standard repository."
+          "addon_slug": "For other installations, copy the identifier after `/addon/` in the add-on page URL."
         }
       },
       "manual": {
         "title": "Device Builder URL",
-        "description": "Where the ESPHome Device Builder runs.",
+        "description": "Enter the address Home Assistant can use to reach the ESPHome Device Builder. Leave both login fields blank unless the Device Builder asks you to sign in.",
         "data": {
           "url": "URL",
           "username": "Username",
           "password": "Password"
         },
         "data_description": {
-          "url": "The Device Builder's base URL, for example http://192.168.1.10:6052.",
-          "username": "Only needed if the Device Builder asks for a login.",
-          "password": "Only needed if the Device Builder asks for a login."
+          "url": "Use the Device Builder’s base URL, for example `http://192.168.1.10:6052`."
         }
       },
       "reauth_confirm": {
@@ -54,26 +56,28 @@
         }
       },
       "configuration": {
-        "title": "Tracked Config",
-        "description": "The ESPHome Configuration to watch for updates.",
+        "title": "Choose a Configuration",
+        "description": "Choose one YAML file. Its **Firmware** entity will show updates for ESPHome and the Git Sources used by this Configuration.\n\nOnly untracked files are listed. To track another file, add the integration again.",
         "data": {
           "configuration": "Configuration"
         }
       },
       "device": {
-        "title": "Linked Device",
-        "description": "The device {name} already has in Home Assistant, from the ESPHome or MQTT integration. The update entity is added to it, and the ESPHome version it reports is the installed one. Leave empty to give the update entity a device of its own.",
+        "title": "Link a device (optional)",
+        "description": "Choose the ESPHome or MQTT device for `{name}`. Check any suggested match. **Firmware** will appear on that device and can use its reported ESPHome version and Git sensors.\n\nLeave this blank to give **Firmware** its own device. The integration will estimate the installed ESPHome version and cannot check whether the device is offline.\n\n**To change this choice later, remove this entry and add it again.**",
         "data": {
           "device_id": "Device"
-        }
+        },
+        "submit": "Continue"
       },
       "sensors": {
         "title": "Installed Git Sensors",
-        "description": "Choose an enabled sensor on the Linked Device for each Git Source it reports. Leave any other fields blank to use the Installed Record."
+        "description": "Only select a sensor if it reports the commit (such as `abc1234`) or version (such as `v1.4`) installed for that Git Source. Use a different sensor for each source.\n\n**Unsure? Leave the field blank.** The integration uses the last successful install or an initial estimate. You can add sensors later under **Configure**.",
+        "submit": "Continue"
       },
       "retry": {
         "title": "Git Sources unavailable",
-        "description": "The Device Builder could not read the Configuration or one of its included files. You can try again or finish setup without selecting any sensors.",
+        "description": "The Device Builder could not read the Configuration or an included file. Try again, or keep the Linked Device and finish without sensors. You can add them later under **Configure**.",
         "menu_options": {
           "retry": "Retry",
           "without_sensors": "Continue without sensors"
@@ -81,26 +85,35 @@
       },
       "sensor_preview": {
         "title": "Check sensor readings",
-        "description": "{readings}",
+        "description": "Check that each sensor reports the installed commit or version for the repository shown. You can change your choices later under **Configure**.\n\n{readings}",
         "menu_options": {
-          "save_sensors": "Save selections",
+          "save_sensors": "Save and finish setup",
           "sensors": "Change selections"
+        },
+        "menu_option_descriptions": {
+          "save_sensors": "Start checking for updates without installing firmware.",
+          "sensors": "Go back to edit the selected sensors."
         }
       }
     },
     "error": {
       "addon_not_found": "No ESPHome add-on with this slug was found. Check the slug, or choose \"Manual URL\" instead.",
-      "cannot_connect": "Could not connect to the Device Builder.",
+      "cannot_connect": "Could not reach the Device Builder. Check that it is running and accessible from Home Assistant.",
       "invalid_auth": "The Device Builder refused the username or password.",
-      "unsupported_version": "This Device Builder version is not supported.",
+      "unsupported_version": "This Device Builder version is unsupported. Check for updates to the Device Builder and ESPHome Git Updates.",
       "not_linkable_device": "Pick a device of the ESPHome or MQTT integration.",
       "duplicate_sensor": "Choose a different sensor for each Git Source or leave the field blank.",
       "ineligible_sensor": "Choose an enabled sensor on the Linked Device."
     },
     "abort": {
       "already_configured": "This Configuration is already tracked.",
-      "no_configurations": "The Device Builder has no Configurations.",
-      "configuration_not_listed": "That Device Builder does not list {configuration}, so this entry could not poll it. Pick the Device Builder that has {configuration}, or add the Configuration there first."
+      "no_configurations": "The Device Builder has no Configurations. Create a device YAML file there, then start setup again.",
+      "configuration_not_listed": "That Device Builder does not list {configuration}, so this entry could not poll it. Pick the Device Builder that has {configuration}, or add the Configuration there first.",
+      "all_configurations_tracked": "All Configurations on this Device Builder are already tracked. Manage them under **Settings → Devices & services → ESPHome Git Updates**."
+    },
+    "create_entry": {
+      "linked": "Open the Linked Device to find **Firmware**. Setup only checks for updates. It does not install firmware.",
+      "standalone": "Open the new device under **ESPHome Git Updates** to find **Firmware**. Setup only checks for updates. It does not install firmware."
     }
   },
   "options": {
@@ -130,14 +143,18 @@
       },
       "sensors": {
         "title": "Installed Git Sensors",
-        "description": "Choose a different enabled sensor on the Linked Device for each Git Source. Missing or disabled sensors appear as blank fields. Saving clears any choice left blank and restores the Installed Record for that Git Source."
+        "description": "Choose the sensor that reports the installed commit or version for each Git Source. Use each sensor only once.\n\n**Saving clears any selection left blank**, including missing or disabled sensors. The integration then uses the last successful install or its initial estimate for that source."
       },
       "sensor_preview": {
         "title": "Check sensor readings",
-        "description": "{readings}",
+        "description": "Check that each sensor reports the installed commit or version for the repository shown. Saving applies your changes immediately.\n\n{readings}",
         "menu_options": {
-          "save_sensors": "Save selections",
+          "save_sensors": "Save changes",
           "sensors": "Change selections"
+        },
+        "menu_option_descriptions": {
+          "save_sensors": "Use these sensors for update checks immediately.",
+          "sensors": "Go back to edit the selected sensors."
         }
       },
       "clear_sensors": {
@@ -214,8 +231,10 @@
     "unset_ref": "Unset Ref",
     "commit": "Commit hash (7–40 hexadecimal characters)",
     "version": "Version Tag (for example v1.4 or 1.4.0)",
-    "either": "Commit or version, depending on the remote. Use a commit hash (7–40 hexadecimal characters) or a Version Tag (for example v1.4).",
+    "either": "Commit or version (for example abc1234 or v1.4). The first Git check determines which one applies.",
     "no_reading": "No reading",
-    "fallback": "Unusable reading. The Installed Record will be used until a valid value arrives."
+    "fallback": "**Unusable reading.** You can still save. Until a valid reading arrives, update checks use the last successful install or an initial estimate.",
+    "sensor_reading": "**{source}**\n**Sensor** {sensor}\n**Current reading** {reading}\n**Expected format** {expected}\n{status}",
+    "valid_format": "**✓ Format matches**"
   }
 }

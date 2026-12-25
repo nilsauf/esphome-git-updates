@@ -67,7 +67,9 @@ Setup then connects to the Device Builder and lists its Configurations. It shows
 
 ### 2. The Configuration
 
-- **Configuration** (required): the ESPHome Configuration to watch for updates, picked from those the Device Builder lists (by their friendly name, or their name). This becomes the Tracked Config, and the entry is named after it. A Configuration that is already tracked is refused.
+Choose one **Configuration** to watch. The picker shows each friendly name (or name) alongside its YAML filename, so you can tell two devices named *Hall* apart. The entry uses the name without the filename.
+
+The picker skips filenames that are already tracked, even if they come from another Device Builder. If all files are tracked, manage the existing entries under **Settings → Devices & services → ESPHome Git Updates**.
 
 ### 3. The Linked Device
 
@@ -79,19 +81,25 @@ Leave it empty to give the update entity a device of its own, named after the en
 
 ### 4. Installed Git Sensors
 
-If your firmware reports which commits or versions it runs, choose the corresponding **Installed Git Sensors** on the Linked Device. Setup shows one optional picker for each distinct Git Source it can track, including those in local packages and included files. Each picker names the repository and ref. **Unset Ref** means the YAML leaves the ref out. Use each sensor only once. Leave any picker blank to use the Installed Record for that Git Source.
+If your firmware reports which commits or versions it runs, choose the corresponding **Installed Git Sensors** on the Linked Device. Setup shows one optional picker for each distinct Git Source it can track, including those in local packages and included files. Each picker names the repository and ref. **Unset Ref** means the YAML leaves the ref out. Use each sensor only once.
+
+If you're unsure, leave the field blank. The integration uses the last successful Install or an initial estimate for that Git Source. Leave every field blank to finish without a preview. You can add sensors later under **Configure**.
 
 Setup skips this step if you have no Linked Device, no enabled sensors on it or no trackable Git Sources. If the Device Builder cannot read the YAML, choose **Retry** to read it again or **Continue without sensors** to keep the Linked Device and finish setup.
 
-On **Check sensor readings**, verify that the sensor reports the installed value for that repository. Use a commit hash of 7–40 hexadecimal characters for Latest Commit, or a Version Tag such as `v1.4` or `1.4.0` for Releases and Version Tags. For an Unset Ref or a name like `v1.4` that could be a branch, the preview accepts either format until Git confirms what the Source follows.
+On **Check sensor readings**, verify that each sensor reports the installed value for the repository shown. A matching format alone cannot tell you that the sensor belongs to that Git Source. For example, a temperature of `21.5` also fits the version format.
 
-Choose **Change selections** to correct a choice or **Save selections** to finish. You can save even if the device is offline or the preview warns about an unusable reading. The integration uses the Installed Record until the sensor reports a valid value.
+Use a commit hash of 7–40 hexadecimal characters for Latest Commit, or a Version Tag such as `v1.4` or `1.4.0` for Releases and Version Tags. If the preview accepts either format, the first Git check determines which one applies.
+
+Choose **Change selections** to correct a choice or **Save and finish setup** to start checking for updates. You can save even if the device is offline or the preview warns about an unusable reading. The integration uses the Installed Record until the sensor reports a valid value.
+
+After setup, look for **Firmware** on the Linked Device or, if you left **Device** blank, on the new device under **ESPHome Git Updates**. Setup does not install firmware.
 
 ## Options
 
 Open the entry's options with **Configure** on **Settings → Devices & services → ESPHome Git Updates**. Changing an option does not reload the entry, so it never interrupts a running Install.
 
-Choose **Installed Git Sensors** to edit the selections from [setup](#4-installed-git-sensors). The pickers show Git Sources from the last successful Git poll. On **Check sensor readings**, verify the value and format, then choose **Change selections** or **Save selections**. Firmware uses the new readings immediately.
+Choose **Installed Git Sensors** to edit the selections from [setup](#4-installed-git-sensors). The pickers show Git Sources from the last successful Git poll. On **Check sensor readings**, verify the value and format, then choose **Change selections** or **Save changes**. Firmware uses the new readings immediately.
 
 Leave a picker blank to clear its selection and use the Installed Record again. Missing or disabled sensors appear blank. If no pickers are available, **Clear sensor selections** lets you remove all saved choices after confirmation.
 

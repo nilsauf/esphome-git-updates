@@ -131,6 +131,7 @@ async def test_the_chosen_configuration_becomes_the_tracked_config(hass: HomeAss
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "host-node"
+    assert result["description"] == "standalone"
     assert result["data"] == {
         "url": url,
         "username": "admin",
@@ -218,11 +219,48 @@ async def test_a_device_builder_without_configurations_aborts_the_setup(
     assert hass.config_entries.async_entries(DOMAIN) == []
 
 
-async def test_a_configuration_that_is_already_tracked_is_refused(hass: HomeAssistant) -> None:
+async def test_the_picker_distinguishes_namesakes_and_omits_tracked_configurations(
+    hass: HomeAssistant,
+) -> None:
+    MockConfigEntry(domain=DOMAIN, unique_id="host-node.yaml").add_to_hass(hass)
+    frames = load_fixture("list")
+    for configuration in frames[-1]["frame"]["result"]["configured"]:
+        configuration["friendly_name"] = "Hall"
+    async with serve(frames) as (url, _):
+        result = await _start(hass, url)
+
+    schema = result["data_schema"]
+    assert schema is not None
+    assert schema.schema["configuration"].config["options"] == [
+        {"value": "broken-node.yaml", "label": "Hall (broken-node.yaml)"},
+        {"value": "offline-node.yaml", "label": "Hall (offline-node.yaml)"},
+    ]
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"configuration": "offline-node.yaml"}
+    )
+    assert result["description_placeholders"] == {"name": "Hall (offline-node.yaml)"}
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["title"] == "Hall"
+    assert result["result"].unique_id == "offline-node.yaml"
+
+
+async def test_all_configurations_already_tracked_ends_setup_before_the_picker(
+    hass: HomeAssistant,
+) -> None:
     MockConfigEntry(domain=DOMAIN, unique_id="host-node.yaml").add_to_hass(hass)
     async with serve(load_fixture("auth_login_list")) as (url, _):
         result = await _start(hass, url, username="admin", password="secret")
 
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "all_configurations_tracked"
+
+
+async def test_a_configuration_tracked_while_the_picker_is_open_is_refused(
+    hass: HomeAssistant,
+) -> None:
+    async with serve(load_fixture("list")) as (url, _):
+        result = await _start(hass, url)
+    MockConfigEntry(domain=DOMAIN, unique_id="host-node.yaml").add_to_hass(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"configuration": "host-node.yaml"}
     )
@@ -299,6 +337,7 @@ async def test_the_picked_device_becomes_the_linked_device(hass: HomeAssistant) 
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"]["device_id"] == linked.id
+    assert result["description"] == "linked"
 
 
 async def test_a_device_of_another_integration_is_refused(hass: HomeAssistant) -> None:
@@ -474,17 +513,45 @@ async def test_setup_previews_and_saves_a_subset_by_registry_identity(hass: Home
         result["flow_id"], {blink: sensor.entity_id}
     )
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["save_sensors", "sensors"]
+    assert result["menu_options"] == {
+        "save_sensors": "Save and finish setup",
+        "sensors": "Change selections",
+    }
     preview = str(result["description_placeholders"])
     assert "blink" in preview and "driver" not in preview
     assert sensor.entity_id in preview and "abc1234" in preview
     assert "7–40" in preview and "hexadecimal" in preview
+    assert "Format matches" in preview
 
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "save_sensors"}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert list(result["result"].options["installed_git_sensors"].values()) == [sensor.id]
+
+
+async def test_the_preview_groups_each_sensor_with_its_source_and_format(
+    hass: HomeAssistant,
+) -> None:
+    device = _device(hass, "esphome", "host-node")
+    commit = _entity(hass, device, "commit")
+    version = _entity(hass, device, "version")
+    hass.states.async_set(commit.entity_id, "abc1234")
+    hass.states.async_set(version.entity_id, "release `v1.4`")
+    form = await _to_sensor_step(hass, device)
+    schema = form["data_schema"]
+    assert schema is not None
+    blink, driver = map(str, schema.schema)
+    preview = await hass.config_entries.flow.async_configure(
+        form["flow_id"], {blink: commit.entity_id, driver: version.entity_id}
+    )
+    placeholders = preview["description_placeholders"]
+    assert placeholders is not None
+    first, second = placeholders["readings"].split("\n\n")
+    assert blink in first and commit.entity_id in first and "abc1234" in first
+    assert "Commit hash" in first and "Format matches" in first
+    assert driver in second and version.entity_id in second and "`` release `v1.4` ``" in second
+    assert "Commit or version" in second and "Unusable reading" in second
 
 
 async def test_two_sources_cannot_share_the_same_sensor(hass: HomeAssistant) -> None:
@@ -590,7 +657,7 @@ async def test_the_preview_warns_about_an_unusable_value_and_allows_saving(
     preview = str(result["description_placeholders"])
     assert expected in preview
     assert (state.strip() if state is not None else "No reading") in preview
-    assert ("Installed Record" in preview) == warn
+    assert ("You can still save" in preview) == warn
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "save_sensors"}
     )
@@ -613,6 +680,10 @@ async def test_setup_can_change_a_selection_after_a_warning_in_german(
         result["flow_id"], {str(key): sensor.entity_id}
     )
     assert "Unbrauchbarer Sensorwert" in str(result["description_placeholders"])
+    assert result["menu_options"] == {
+        "save_sensors": "Speichern und abschließen",
+        "sensors": "Auswahl ändern",
+    }
 
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "sensors"}

@@ -106,6 +106,11 @@ OPTIONS_SCHEMA = probatio.Schema(
 )
 
 
+def _configuration_label(configuration: Configuration) -> str:
+    """Keep the filename visible when Configurations share a display name."""
+    return f"{configuration.friendly_name or configuration.name} ({configuration.configuration})"
+
+
 class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
     """One config entry per Tracked Config."""
 
@@ -204,12 +209,17 @@ class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
             self._chosen = chosen
             return await self.async_step_device()
+        tracked = self._async_current_ids()
         options = [
-            SelectOptionDict(value=c.configuration, label=c.friendly_name or c.name)
+            SelectOptionDict(value=c.configuration, label=_configuration_label(c))
             for c in self._configurations.values()
+            if c.configuration not in tracked
         ]
+        if not options:
+            return self.async_abort(reason="all_configurations_tracked")
         return self.async_show_form(
             step_id="configuration",
+            last_step=False,
             data_schema=probatio.Schema(
                 {
                     probatio.Required(CONF_CONFIGURATION): SelectSelector(
@@ -251,7 +261,7 @@ class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
             step_id="device",
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
-            description_placeholders={"name": chosen.name},
+            description_placeholders={"name": _configuration_label(chosen)},
         )
 
     async def async_step_retry(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -287,6 +297,7 @@ class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
             title=chosen.friendly_name or chosen.name,
             data={**self._location, CONF_CONFIGURATION: chosen.configuration, **linked},
             options={CONF_INSTALLED_GIT_SENSORS: selections} if selections else {},
+            description="linked" if linked else "standalone",
         )
 
     def _linkable_devices(self) -> list[dr.DeviceEntry]:
@@ -346,6 +357,7 @@ class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
             step_id=step_id,
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
+            last_step=self.source == SOURCE_RECONFIGURE,
         )
 
     def _current_location(self, step_id: str, schema: probatio.Schema) -> dict[str, Any] | None:

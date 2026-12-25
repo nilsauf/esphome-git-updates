@@ -195,6 +195,10 @@ async def test_adding_a_sensor_to_an_existing_entry_updates_firmware_without_a_p
     assert suggested is None
     options = hass.config_entries.options
     preview = await options.async_configure(form["flow_id"], {label: sensor.entity_id})
+    assert preview["menu_options"] == {
+        "save_sensors": "Save changes",
+        "sensors": "Change selections",
+    }
     readings = str(preview["description_placeholders"])
     assert "deadbee" in readings and "Commit hash" in readings
 

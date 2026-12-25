@@ -72,6 +72,7 @@ _Avoid_: latest tag (when meaning the newest by date)
 **Installed Git Sensor**:
 An optional sensor on the Linked Device that reports which commit or version of a particular Git Source the device is running. Each Git Source can have its own Installed Git Sensor.
 _Avoid_: firmware version sensor, ESPHome version sensor
+_German_: Sensor für installierte Git-Versionen
 
 **Installed Commit**:
 The commit of a Git Source in the installed firmware. A valid Installed Git Sensor reading takes precedence over the last successful Install, with the Latest Commit at first discovery as the initial estimate.
