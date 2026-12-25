@@ -64,7 +64,7 @@
       },
       "device": {
         "title": "Gerät verknüpfen (optional)",
-        "description": "Wähle das ESPHome- oder MQTT-Gerät für `{name}`. Prüfe, ob ein vorgeschlagenes Gerät passt. **Firmware** erscheint dort und kann die gemeldete ESPHome-Version und die Git-Sensoren des Geräts nutzen.\n\nLass das Feld leer, um ein eigenes Gerät für **Firmware** anzulegen. Die Integration schätzt dann die installierte ESPHome-Version und kann nicht prüfen, ob das Gerät offline ist.\n\n**Um diese Wahl später zu ändern, musst du den Eintrag entfernen und neu hinzufügen.**",
+        "description": "Wähle das ESPHome- oder MQTT-Gerät für `{name}`. Prüfe, ob ein vorgeschlagenes Gerät passt. **Firmware** erscheint dort und kann die gemeldete ESPHome-Version und die Git-Sensoren des Geräts nutzen.\n\nNoch keine Commit-Sensoren? Du kannst das Gerät jetzt verknüpfen und später [ESPHome Git Tracker in die Firmware einbinden]({tracker_setup_url}).\n\nLass das Feld leer, um ein eigenes Gerät für **Firmware** anzulegen. Die Integration schätzt dann die installierte ESPHome-Version und kann nicht prüfen, ob das Gerät offline ist.\n\n**Um diese Wahl später zu ändern, musst du den Eintrag entfernen und neu hinzufügen.**",
         "data": {
           "device_id": "Gerät"
         },
@@ -72,7 +72,7 @@
       },
       "sensors": {
         "title": "Sensoren für installierte Git-Versionen",
-        "description": "Wähle nur Sensoren, die für die jeweilige Git-Quelle den installierten Commit (z. B. `abc1234`) oder die Version (z. B. `v1.4`) melden. Verwende jeden Sensor nur einmal.\n\n**Unsicher? Lass das Feld leer.** Die Integration verwendet die letzte erfolgreiche Installation oder zunächst einen Schätzwert. Unter **Konfigurieren** kannst du später Sensoren hinzufügen.",
+        "description": "Wähle für jede Git-Quelle den Sensor, der den installierten Commit (`abc1234`) meldet. Bei Releases und Versions-Tags brauchst du die installierte Version (`v1.4`). Verwende jeden Sensor nur einmal.\n\n**Brauchst du Commit-Sensoren?** [ESPHome Git Tracker]({tracker_url}) kann sie für Git-Pakete und externe Komponenten automatisch anlegen. [Beispiel für die Einrichtung]({tracker_setup_url})\n\n**Unsicher? Lass das Feld leer.** Die Integration verwendet die letzte erfolgreiche Installation oder zunächst einen Schätzwert. Unter **Konfigurieren** kannst du später Sensoren hinzufügen.",
         "submit": "Weiter"
       },
       "retry": {
@@ -143,7 +143,7 @@
       },
       "sensors": {
         "title": "Sensoren für installierte Git-Versionen",
-        "description": "Wähle für jede Git-Quelle den Sensor, der den installierten Commit oder die Version meldet. Verwende jeden Sensor nur einmal.\n\n**Beim Speichern wird die Zuordnung für jedes leere Feld gelöscht.** Das gilt auch für fehlende oder deaktivierte Sensoren. Dann gilt für diese Quelle wieder die letzte erfolgreiche Installation oder der ursprüngliche Schätzwert."
+        "description": "Wähle für jede Git-Quelle den Sensor, der den installierten Commit meldet. Bei Releases und Versions-Tags brauchst du die installierte Version. Verwende jeden Sensor nur einmal.\n\n**Brauchst du Commit-Sensoren?** [ESPHome Git Tracker]({tracker_url}) kann sie für Git-Pakete und externe Komponenten automatisch anlegen. [Beispiel für die Einrichtung]({tracker_setup_url})\n\n**Beim Speichern wird die Zuordnung für jedes leere Feld gelöscht.** Das gilt auch für fehlende oder deaktivierte Sensoren. Dann gilt für diese Quelle wieder die letzte erfolgreiche Installation oder der ursprüngliche Schätzwert."
       },
       "sensor_preview": {
         "title": "Sensorwerte prüfen",

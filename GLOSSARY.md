@@ -74,6 +74,9 @@ An optional sensor on the Linked Device that reports which commit or version of 
 _Avoid_: firmware version sensor, ESPHome version sensor
 _German_: Sensor für installierte Git-Versionen
 
+**ESPHome Git Tracker**:
+An optional ESPHome component that reports which commits the firmware was built from. Its sensors can serve as Installed Git Sensors for Git Sources that follow Latest Commit.
+
 **Installed Commit**:
 The commit of a Git Source in the installed firmware. A valid Installed Git Sensor reading takes precedence over the last successful Install, with the Latest Commit at first discovery as the initial estimate.
 _Avoid_: current sha, deployed commit

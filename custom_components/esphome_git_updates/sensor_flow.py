@@ -17,6 +17,10 @@ from .git_sources import GitSource, SensorFormat, without_userinfo
 from .linked_device import eligible_sensors
 from .sensor_selections import SensorSelections
 
+GIT_TRACKER_SETUP_URL = (
+    "https://github.com/nilsauf/esphome-git-updates#add-commit-sensors-with-esphome-git-tracker"
+)
+
 
 def _code(text: str) -> str:
     """Keep arbitrary ref names and sensor states inside a Markdown code span."""
@@ -104,6 +108,10 @@ class SensorFlow(ConfigEntryBaseFlow):
             step_id="sensors",
             errors=errors,
             data_schema=self.add_suggested_values_to_schema(schema, selected),
+            description_placeholders={
+                "tracker_url": "https://github.com/nilsauf/esphome_git_tracker",
+                "tracker_setup_url": GIT_TRACKER_SETUP_URL,
+            },
         )
 
     async def async_step_sensor_preview(

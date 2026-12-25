@@ -17,6 +17,7 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.esphome_git_updates.const import DOMAIN
+from custom_components.esphome_git_updates.sensor_flow import GIT_TRACKER_SETUP_URL
 from fake_device_builder import Transcript, load_fixture, port_of, serve, server_info
 
 
@@ -238,7 +239,10 @@ async def test_the_picker_distinguishes_namesakes_and_omits_tracked_configuratio
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"configuration": "offline-node.yaml"}
     )
-    assert result["description_placeholders"] == {"name": "Hall (offline-node.yaml)"}
+    assert result["description_placeholders"] == {
+        "name": "Hall (offline-node.yaml)",
+        "tracker_setup_url": GIT_TRACKER_SETUP_URL,
+    }
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["title"] == "Hall"
     assert result["result"].unique_id == "offline-node.yaml"
@@ -398,6 +402,10 @@ external_components:
 
     assert fake.mismatches == []
     assert result["step_id"] == "sensors"
+    assert result["description_placeholders"] == {
+        "tracker_url": "https://github.com/nilsauf/esphome_git_tracker",
+        "tracker_setup_url": GIT_TRACKER_SETUP_URL,
+    }
     schema = result["data_schema"]
     assert schema is not None
     labels = [str(key) for key in schema.schema]

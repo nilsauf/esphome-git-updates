@@ -63,7 +63,7 @@ from .options import (
     DEFAULT_UPLOAD_ADDRESS,
     Options,
 )
-from .sensor_flow import SensorFlow
+from .sensor_flow import GIT_TRACKER_SETUP_URL, SensorFlow
 
 ADDON_SCHEMA = probatio.Schema(
     {probatio.Required(CONF_ADDON_SLUG, default=DEFAULT_ADDON_SLUG): str}
@@ -261,7 +261,10 @@ class EsphomeGitUpdatesConfigFlow(SensorFlow, ConfigFlow, domain=DOMAIN):
             step_id="device",
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
-            description_placeholders={"name": _configuration_label(chosen)},
+            description_placeholders={
+                "name": _configuration_label(chosen),
+                "tracker_setup_url": GIT_TRACKER_SETUP_URL,
+            },
         )
 
     async def async_step_retry(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

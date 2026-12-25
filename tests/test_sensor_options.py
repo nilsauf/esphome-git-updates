@@ -15,6 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.esphome_git_updates.const import DOMAIN
+from custom_components.esphome_git_updates.sensor_flow import GIT_TRACKER_SETUP_URL
 from fake_device_builder import (
     FakeDeviceBuilder,
     job_events,
@@ -190,6 +191,10 @@ async def test_adding_a_sensor_to_an_existing_entry_updates_firmware_without_a_p
     connections = builder.connections
 
     form = await _pickers(hass, entry)
+    assert form["description_placeholders"] == {
+        "tracker_url": "https://github.com/nilsauf/esphome_git_tracker",
+        "tracker_setup_url": GIT_TRACKER_SETUP_URL,
+    }
     label, suggested = _single_picker(form)
     assert "marsrelay" in label and "Unset Ref" in label
     assert suggested is None

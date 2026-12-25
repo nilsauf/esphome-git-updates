@@ -77,7 +77,9 @@ The picker skips filenames that are already tracked, even if they come from anot
 
 With a Linked Device, the update entity is added to that device, the Installed ESPHome Version is the firmware version the device reports, and an Install is refused while every other entity of the device is unavailable (see [Install](#install)).
 
-Leave it empty to give the update entity a device of its own, named after the entry. The integration then cannot see what the device runs: it assumes the device already runs the Device Builder's ESPHome version at setup, so it offers an ESPHome update only once that version changes, and after that the Installed ESPHome Version is what the last successful Install built. Installs are not checked for an offline device. The Linked Device cannot be changed later; remove the entry and add it again to change it.
+Even if the device has no sensors yet, you can link it now and [add commit sensors with ESPHome Git Tracker](#add-commit-sensors-with-esphome-git-tracker) later.
+
+Leave **Device** empty to give the update entity a device of its own, named after the entry. The integration then assumes the device already runs the Device Builder's ESPHome version at setup, so it offers an ESPHome update only once that version changes. After that, the Installed ESPHome Version is what the last successful Install built. Installs are not checked for an offline device. To change the Linked Device later, remove the entry and add it again.
 
 ### 4. Installed Git Sensors
 
@@ -94,6 +96,27 @@ Use a commit hash of 7–40 hexadecimal characters for Latest Commit, or a Versi
 Choose **Change selections** to correct a choice or **Save and finish setup** to start checking for updates. You can save even if the device is offline or the preview warns about an unusable reading. The integration uses the Installed Record until the sensor reports a valid value.
 
 After setup, look for **Firmware** on the Linked Device or, if you left **Device** blank, on the new device under **ESPHome Git Updates**. Setup does not install firmware.
+
+#### Add commit sensors with ESPHome Git Tracker
+
+[ESPHome Git Tracker](https://github.com/nilsauf/esphome_git_tracker) is an optional ESPHome component. It adds diagnostic sensors that report the short commit hashes of the Git packages and external components used to build your firmware, including Git Tracker itself.
+
+Add this to your device YAML in the Device Builder. If you already have an `external_components:` list, append the Git Tracker entry to it and keep `git_tracker:` at the top level.
+
+```yaml
+external_components:
+  - source: github://nilsauf/esphome_git_tracker@main
+    components: [git_tracker]
+    refresh: always
+
+git_tracker:
+```
+
+Git Tracker itself becomes a Git Source that follows `main`. Keep [`refresh: always`](#refresh-always) so the Device Builder fetches the latest commit before each build.
+
+Compile and flash the firmware once. When the sensors appear on the Linked Device, open **Configure → Installed Git Sensors**. For each Git Source that follows Latest Commit, choose the matching sensor by repository and ref. For example, a package from the `main` branch of `user/heating` normally gets a sensor named **user⁄heating Git-Commit**.
+
+For Git Sources that follow Releases or Version Tags, choose a sensor that reports the installed version or leave the field blank. Git Tracker reports a commit hash even for a tagged checkout.
 
 ## Options
 
